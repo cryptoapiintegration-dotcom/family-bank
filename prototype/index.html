@@ -3,11 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Семейный банк — Кликабельный прототип интерфейса (FirmaChain)</title>
+  <title>Семейный банк — Кликабельный прототип Фазы 2 (FirmaChain)</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Экран аутентификации и первичной настройки (Фаза 2: auth) -->
+  <div class="auth-shell" id="auth-shell" data-testid="auth-screen"></div>
+
+  <!-- Основной каркас авторизованного приложения -->
+  <div class="app-shell" id="app-shell" hidden>
     <aside class="sidebar" aria-label="Основная навигация">
       <div class="brand-box">
         <div class="brand-logo" aria-hidden="true">СБ</div>
@@ -28,6 +32,34 @@
               <rect x="3" y="16" width="7" height="5" rx="1.5"></rect>
             </svg>
             <span>Главная • Балансы</span>
+          </button>
+        </li>
+        <li id="nav-item-treasury">
+          <button type="button" class="nav-btn" data-screen="treasury" data-testid="nav-treasury">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 21h18"></path>
+              <path d="M3 10h18"></path>
+              <path d="M5 6l7-3 7 3"></path>
+              <path d="M4 10v11"></path>
+              <path d="M20 10v11"></path>
+              <path d="M8 14v3"></path>
+              <path d="M12 14v3"></path>
+              <path d="M16 14v3"></path>
+            </svg>
+            <span>Центробанк • Эмиссия</span>
+            <span class="nav-badge nav-badge-amber">₽</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="nav-btn" data-screen="family" data-testid="nav-family">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            <span>Управление семьёй</span>
+            <span class="nav-badge" id="nav-family-badge">4</span>
           </button>
         </li>
         <li>
@@ -81,8 +113,8 @@
         <div class="node-meta num">
           <div>Блок FirmaChain: <strong id="node-block-height">#1 482</strong></div>
           <div>Календарь узла: <strong id="node-clock-label">16 дек 2026</strong></div>
-          <div style="margin-top:4px;color:#6ee7b7;">create_empty_blocks = false</div>
-          <div style="color:#94a3b8;">Устойчив к выключениям питания</div>
+          <div style="margin-top:4px;color:#6ee7b7;">LAN автономный • 0 внешних CDN</div>
+          <div style="color:#94a3b8;">create_empty_blocks = false</div>
         </div>
       </div>
     </aside>
@@ -95,23 +127,56 @@
         </div>
 
         <div class="topbar-controls">
-          <div class="role-switch" role="group" aria-label="Переключение режима Родитель или Ребёнок">
-            <button type="button" class="role-switch-btn active" data-role="parent" data-testid="switch-role-parent">
-              Родитель
-            </button>
-            <button type="button" class="role-switch-btn" data-role="child" data-testid="switch-role-child">
-              Ребёнок
-            </button>
-          </div>
-
-          <div class="profile-select-wrap">
+          <div class="session-pill" id="session-user-badge" data-testid="session-user-badge">
             <span class="avatar-sm" id="active-avatar" style="background:#2563eb;">АС</span>
-            <select id="profile-select" class="profile-select" aria-label="Выбор члена семьи" data-testid="profile-select"></select>
+            <div class="session-pill-info">
+              <div class="session-pill-top">
+                <strong id="session-user-name" data-testid="session-user-name">Алексей</strong>
+                <span class="session-role-tag" id="session-user-role" data-testid="session-user-role">Центробанк</span>
+              </div>
+              <button
+                type="button"
+                class="session-addr-btn mono"
+                id="session-wallet-addr"
+                data-testid="session-wallet-addr"
+                data-action="copy-active-address"
+                title="Скопировать привязанный кошелёк FirmaChain"
+              >
+                firma1...
+              </button>
+            </div>
+            <button
+              type="button"
+              class="logout-btn"
+              data-action="logout"
+              data-testid="logout-btn"
+              title="Завершить сессию и вернуться на экран входа"
+            >
+              Выйти
+            </button>
           </div>
 
-          <button type="button" class="reset-btn" data-action="reset-demo" title="Сбросить демо-состояние прототипа">
-            Сброс демо
-          </button>
+          <div class="demo-toolbar" aria-label="Быстрое переключение демо-ролей прототипа">
+            <div class="role-switch" role="group" aria-label="Быстрое переключение роли">
+              <button type="button" class="role-switch-btn active" data-role="admin" data-testid="switch-role-admin">
+                Центробанк
+              </button>
+              <button type="button" class="role-switch-btn" data-role="parent" data-testid="switch-role-parent">
+                Родитель
+              </button>
+              <button type="button" class="role-switch-btn" data-role="child" data-testid="switch-role-child">
+                Ребёнок
+              </button>
+            </div>
+
+            <div class="profile-select-wrap">
+              <select id="profile-select" class="profile-select" aria-label="Выбор члена семьи" data-testid="profile-select"></select>
+            </div>
+
+            <button type="button" class="reset-btn" data-action="reset-demo" data-testid="reset-demo-btn" title="Сбросить демо-состояние прототипа">
+              Сброс демо
+            </button>
+          </div>
         </div>
       </header>
 
