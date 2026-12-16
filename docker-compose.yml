@@ -1,0 +1,62 @@
+# Single-node FirmaChain stand tuned for Raspberry Pi 4B (linux/arm64, 2-8 GiB RAM, SD/SSD)
+# and local development/CI (linux/amd64).
+#
+# Quick start:
+#   docker compose up -d
+#   docker compose down
+#
+# See docs/raspberry-pi-stand.md for backup, restore, and downtime autotest instructions.
+
+services:
+  firmachain:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        NETWORK: ${NETWORK:-imperium}
+        CHAIN_ID: ${CHAIN_ID:-family-bank-1}
+        MONIKER: ${MONIKER:-family-bank-node}
+    image: ${FIRMACHAIN_IMAGE:-family-bank-firmachain:local}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${RPC_BIND_ADDR:-127.0.0.1}:${RPC_PORT:-26657}:26657"
+      - "${REST_BIND_ADDR:-127.0.0.1}:${REST_PORT:-1317}:1317"
+      - "${GRPC_BIND_ADDR:-127.0.0.1}:${GRPC_PORT:-9090}:9090"
+      - "${P2P_BIND_ADDR:-127.0.0.1}:${P2P_PORT:-26656}:26656"
+    environment:
+      CHAIN_ID: ${CHAIN_ID:-family-bank-1}
+      MONIKER: ${MONIKER:-family-bank-node}
+      MIN_GAS_PRICES: ${MIN_GAS_PRICES:-0ufct}
+      # SD-card & flash wear protection: do not produce empty blocks when idle.
+      CREATE_EMPTY_BLOCKS: ${CREATE_EMPTY_BLOCKS:-false}
+      CREATE_EMPTY_BLOCKS_INTERVAL: ${CREATE_EMPTY_BLOCKS_INTERVAL:-0s}
+      TIMEOUT_COMMIT: ${TIMEOUT_COMMIT:-2s}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # State pruning and bounded IAVL cache for Raspberry Pi 4B (2-8 GiB RAM).
+      PRUNING: ${PRUNING:-custom}
+      PRUNING_KEEP_RECENT: ${PRUNING_KEEP_RECENT:-100}
+      PRUNING_INTERVAL: ${PRUNING_INTERVAL:-50}
+      IAVL_CACHE_SIZE: ${IAVL_CACHE_SIZE:-100000}
+      # Keep Go heap bounded inside container memory limit.
+      GOMEMLIMIT: ${GOMEMLIMIT:-1024MiB}
+      GOGC: ${GOGC:-50}
+    volumes:
+      - firmachain_data:/var/lib/firmachain
+    mem_limit: ${MEM_LIMIT:-1536m}
+    memswap_limit: ${MEMSWAP_LIMIT:-1536m}
+    cpus: ${CPU_LIMIT:-2.0}
+    logging:
+      driver: json-file
+      options:
+        max-size: "${LOG_MAX_SIZE:-10m}"
+        max-file: "${LOG_MAX_FILE:-3}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:26657/status >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+volumes:
+  firmachain_data:

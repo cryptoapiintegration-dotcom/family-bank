@@ -3,7 +3,9 @@
 # First start: build genesis from this repo (scripts/init-genesis.sh), create a
 # single local validator (gentx) and tune config. Then exec firmachaind.
 # Env: CHAIN_ID, MONIKER, FIRMACHAIN_HOME, MIN_GAS_PRICES, SEEDS, PERSISTENT_PEERS,
-#      TIMEOUT_COMMIT, GENESIS_FILE (use a provided genesis instead of a local validator).
+#      TIMEOUT_COMMIT, CREATE_EMPTY_BLOCKS, CREATE_EMPTY_BLOCKS_INTERVAL, LOG_LEVEL,
+#      PRUNING, PRUNING_KEEP_RECENT, PRUNING_INTERVAL, IAVL_CACHE_SIZE, MIN_RETAIN_BLOCKS,
+#      GENESIS_FILE (use a provided genesis instead of a local validator).
 set -euo pipefail
 umask 077
 
@@ -59,7 +61,14 @@ if [ "${1:-start}" = "start" ] && [ ! -f "$home/.initialized" ]; then
     /usr/local/bin/genesis-patch.sh "$cfg/genesis.json"
     "$bin" genesis validate --home "$home"
   else
-    jq '.app_state.slashing.params.signed_blocks_window="1000000"' "$cfg/genesis.json" >"$cfg/genesis.tmp"
+    # Disable downtime slashing/jailing so the local validator survives arbitrary offline periods
+    # (hours, days, weeks) without jailing or consensus disruption.
+    jq '
+      .app_state.slashing.params.signed_blocks_window = "1000000"
+      | .app_state.slashing.params.min_signed_per_window = "0.000000000000000000"
+      | .app_state.slashing.params.slash_fraction_downtime = "0.000000000000000000"
+      | .app_state.slashing.params.downtime_jail_duration = "60s"
+    ' "$cfg/genesis.json" >"$cfg/genesis.tmp"
     mv "$cfg/genesis.tmp" "$cfg/genesis.json"
     "$bin" keys add validator --keyring-backend test --home "$home" >"$home/validator-key.txt" 2>&1
     chmod 600 "$home/validator-key.txt"
@@ -75,6 +84,38 @@ if [ "${1:-start}" = "start" ] && [ ! -f "$home/.initialized" ]; then
   sed -i "s|^seeds = .*|seeds = \"${SEEDS:-}\"|; s|^persistent_peers = .*|persistent_peers = \"${PERSISTENT_PEERS:-}\"|" "$cfg/config.toml"
   if [ -n "${TIMEOUT_COMMIT:-}" ]; then
     sed -i "s|^timeout_commit = .*|timeout_commit = \"$TIMEOUT_COMMIT\"|" "$cfg/config.toml"
+  fi
+  if [ -n "${CREATE_EMPTY_BLOCKS:-}" ]; then
+    case "$CREATE_EMPTY_BLOCKS" in
+      true|false)
+        sed -i "s|^create_empty_blocks = .*|create_empty_blocks = $CREATE_EMPTY_BLOCKS|" "$cfg/config.toml"
+        ;;
+      *)
+        echo "Invalid CREATE_EMPTY_BLOCKS (expected true or false): $CREATE_EMPTY_BLOCKS" >&2
+        exit 1
+        ;;
+    esac
+  fi
+  if [ -n "${CREATE_EMPTY_BLOCKS_INTERVAL:-}" ]; then
+    sed -i "s|^create_empty_blocks_interval = .*|create_empty_blocks_interval = \"$CREATE_EMPTY_BLOCKS_INTERVAL\"|" "$cfg/config.toml"
+  fi
+  if [ -n "${LOG_LEVEL:-}" ]; then
+    sed -i "s|^log_level = .*|log_level = \"$LOG_LEVEL\"|" "$cfg/config.toml"
+  fi
+  if [ -n "${PRUNING:-}" ]; then
+    sed -i "s|^pruning = .*|pruning = \"$PRUNING\"|" "$cfg/app.toml"
+  fi
+  if [ -n "${PRUNING_KEEP_RECENT:-}" ]; then
+    sed -i "s|^pruning-keep-recent = .*|pruning-keep-recent = \"$PRUNING_KEEP_RECENT\"|" "$cfg/app.toml"
+  fi
+  if [ -n "${PRUNING_INTERVAL:-}" ]; then
+    sed -i "s|^pruning-interval = .*|pruning-interval = \"$PRUNING_INTERVAL\"|" "$cfg/app.toml"
+  fi
+  if [ -n "${IAVL_CACHE_SIZE:-}" ]; then
+    sed -i "s|^iavl-cache-size = .*|iavl-cache-size = $IAVL_CACHE_SIZE|" "$cfg/app.toml"
+  fi
+  if [ -n "${MIN_RETAIN_BLOCKS:-}" ]; then
+    sed -i "s|^min-retain-blocks = .*|min-retain-blocks = $MIN_RETAIN_BLOCKS|" "$cfg/app.toml"
   fi
   check_chain_id "$cfg/genesis.json"
   # A failed publish is retried from a fresh staging home under the intent marker.

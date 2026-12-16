@@ -24,3 +24,6 @@ coverage.txt
 # Local e2e verification artifacts
 __pycache__/
 e2e/wasm/out/
+
+# Local node backups (contain validator keys and chain state)
+backups/

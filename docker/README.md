@@ -1,5 +1,10 @@
 # Single-node Docker image
 
+Supports both `linux/amd64` and `linux/arm64` (including Raspberry Pi 4B).
+For the ready-to-use Docker Compose stand, backup/restore scripts, and downtime
+resilience autotest, see [docker-compose.yml](../docker-compose.yml) and
+[docs/raspberry-pi-stand.md](../docs/raspberry-pi-stand.md).
+
 Build from the repository root using the shared Dockerfile:
 
 ```bash
@@ -24,8 +29,10 @@ The `docker/entrypoint.sh` generates a fresh genesis and local validator
 on first start. These images start independent local chains; choosing a network's
 chain ID does not connect the node to the public network.
 
-Override `CHAIN_ID`, `MONIKER`, `SEEDS`, `PERSISTENT_PEERS`, `MIN_GAS_PRICES`, or
-`TIMEOUT_COMMIT` with `docker run -e NAME=value`. To supply a genesis, mount it
+Override `CHAIN_ID`, `MONIKER`, `SEEDS`, `PERSISTENT_PEERS`, `MIN_GAS_PRICES`,
+`TIMEOUT_COMMIT`, `CREATE_EMPTY_BLOCKS`, `CREATE_EMPTY_BLOCKS_INTERVAL`, `LOG_LEVEL`,
+`PRUNING`, `PRUNING_KEEP_RECENT`, `PRUNING_INTERVAL`, `IAVL_CACHE_SIZE`, or
+`MIN_RETAIN_BLOCKS` with `docker run -e NAME=value`. To supply a genesis, mount it
 read-only and set `GENESIS_FILE` to its container path. Initialization settings apply only before `.initialized` is published. On every
 `start`, both the marker contents and `config/genesis.json` `.chain_id` must equal
 `CHAIN_ID`; mismatch or invalid genesis fails before starting the node. A supplied
