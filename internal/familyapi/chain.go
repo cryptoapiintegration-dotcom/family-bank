@@ -265,11 +265,11 @@ func (c *HTTPChainClient) BroadcastMsgs(ctx context.Context, priv *secp256k1.Pri
 	var gasLimit uint64 = 300_000
 	for _, m := range msgs {
 		if _, ok := m.(*wasmtypes.MsgStoreCode); ok {
-			gasLimit = 4_000_000
-		} else if _, ok := m.(*wasmtypes.MsgExecuteContract); ok && gasLimit < 600_000 {
-			gasLimit = 600_000
-		} else if _, ok := m.(*wasmtypes.MsgInstantiateContract); ok && gasLimit < 800_000 {
-			gasLimit = 800_000
+			gasLimit = 8_000_000
+		} else if _, ok := m.(*wasmtypes.MsgInstantiateContract); ok && gasLimit < 1_500_000 {
+			gasLimit = 1_500_000
+		} else if _, ok := m.(*wasmtypes.MsgExecuteContract); ok && gasLimit < 1_000_000 {
+			gasLimit = 1_000_000
 		}
 		a, err := codectypes.NewAnyWithValue(m)
 		if err != nil {
