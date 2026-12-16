@@ -30,3 +30,25 @@ jobs:
 
       - name: Run downtime resilience autotest
         run: ./scripts/test-downtime.sh
+
+      - name: Verify backup after docker compose down and restore
+        run: |
+          set -euo pipefail
+          export COMPOSE_PROJECT_NAME="firmachain-backup-test-$$"
+          export CHAIN_ID="family-bank-backup-1"
+          tmp_backup="$(mktemp -u /tmp/firmachain-backup-XXXXXX.tar.gz)"
+          cleanup() {
+            rm -f "$tmp_backup"
+            docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker compose up -d --wait firmachain
+          docker compose down
+          ./scripts/backup.sh "$tmp_backup"
+          mode="$(stat -c '%a' "$tmp_backup")"
+          echo "Backup archive mode: $mode"
+          [ "$mode" = "600" ]
+          ./scripts/restore.sh "$tmp_backup" --no-start
+          docker compose up -d --wait firmachain
+          curl -sf http://127.0.0.1:26657/status >/dev/null

@@ -12,6 +12,7 @@
 #   SERVICE_NAME          (default: firmachain)
 #   BACKUP_DIR            (default: ./backups)
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-$ROOT/docker-compose.yml}"
@@ -38,18 +39,33 @@ out_base="$(basename "$out_file")"
 out_path="$out_dir/$out_base"
 
 cid="$(dc ps -a -q "$SERVICE" | head -n 1)"
-if [ -z "$cid" ]; then
-  echo "Error: service '$SERVICE' container not found. Start the stack at least once with 'docker compose up -d'." >&2
-  exit 1
-fi
-
-volume_name="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/firmachain"}}{{.Name}}{{end}}{{end}}' "$cid")"
-image_name="$(docker inspect -f '{{.Config.Image}}' "$cid")"
-was_running="$(docker inspect -f '{{.State.Running}}' "$cid")"
-
-if [ -z "$volume_name" ]; then
-  echo "Error: could not resolve named volume mounted at /var/lib/firmachain for container $cid." >&2
-  exit 1
+if [ -n "$cid" ]; then
+  volume_name="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/firmachain"}}{{.Name}}{{end}}{{end}}' "$cid")"
+  image_name="$(docker inspect -f '{{.Config.Image}}' "$cid")"
+  was_running="$(docker inspect -f '{{.State.Running}}' "$cid")"
+  if [ -z "$volume_name" ]; then
+    echo "Error: could not resolve named volume mounted at /var/lib/firmachain for container $cid." >&2
+    exit 1
+  fi
+else
+  # Support backups after `docker compose down` (container removed, named volume preserved).
+  project_name="$(dc config | awk '/^name:/ {print $2; exit}')"
+  volume_name="$(docker volume ls --quiet \
+    --filter "label=com.docker.compose.project=${project_name}" \
+    --filter "label=com.docker.compose.volume=firmachain_data" | head -n 1)"
+  if [ -z "$volume_name" ] && docker volume inspect "${project_name}_firmachain_data" >/dev/null 2>&1; then
+    volume_name="${project_name}_firmachain_data"
+  fi
+  if [ -z "$volume_name" ]; then
+    echo "Error: neither service '$SERVICE' container nor volume '${project_name}_firmachain_data' exists. Start the stack at least once with 'docker compose up -d'." >&2
+    exit 1
+  fi
+  image_name="$(dc config --images | head -n 1)"
+  if [ -z "$image_name" ] || ! docker image inspect "$image_name" >/dev/null 2>&1; then
+    echo "Error: image '$image_name' is not available locally to archive volume '$volume_name'." >&2
+    exit 1
+  fi
+  was_running="false"
 fi
 
 tmp_file="${out_path}.tmp.$$"

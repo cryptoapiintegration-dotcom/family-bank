@@ -34,11 +34,13 @@ fi
 backup_path="$(cd "$(dirname "$backup_arg")" && pwd)/$(basename "$backup_arg")"
 
 # Sanity check archive contents before touching live volume.
-if ! tar -tzf "$backup_path" | grep -Eq '^(\./)?\.initialized$'; then
+# Read listing once to avoid SIGPIPE (exit 141) under pipefail when grep -q exits early.
+archive_listing="$(tar -tzf "$backup_path")"
+if ! grep -Eq '^(\./)?\.initialized$' <<<"$archive_listing"; then
   echo "Error: archive does not contain .initialized marker: $backup_path" >&2
   exit 1
 fi
-if ! tar -tzf "$backup_path" | grep -Eq '^(\./)?config/genesis\.json$'; then
+if ! grep -Eq '^(\./)?config/genesis\.json$' <<<"$archive_listing"; then
   echo "Error: archive does not contain config/genesis.json: $backup_path" >&2
   exit 1
 fi

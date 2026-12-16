@@ -212,11 +212,6 @@ bal_val_1="$(get_balance_ufct "$val_addr")"
 [ "$bal_rec_1" = "1000000" ] || fail "Expected recipient balance 1000000 after TX #1, got $bal_rec_1"
 log "TX #1 committed: hash=$tx1_hash height=$height_tx1 recipient_balance=${bal_rec_1}ufct"
 
-# Quick check that create_empty_blocks=false avoids unbounded empty block spam
-sleep 5
-height_after_idle="$(get_height)"
-log "Height after 5s idle (create_empty_blocks=false): $height_after_idle (tx1 height=$height_tx1)"
-
 # 4. Stop container (docker compose down, preserving volume) & Downtime Pause
 log "Step 3: Stopping container with 'docker compose down' (volume preserved)..."
 dc down
