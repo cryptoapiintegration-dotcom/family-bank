@@ -95,11 +95,14 @@ conflict_code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${API_URL}/api/v
 echo "[5/9] Verifying week/month/year reports exclude internal transfers..."
 for period in week month year; do
   rep="$(api_call GET "/api/v1/reports?period=${period}&slice=family" "$admin_tok")"
-  jq -e '.total_urub == 45000 and .excluded_internal_urub >= 1000000' <<<"$rep" >/dev/null
+  jq -e '.total_urub == 45000 and .excluded_internal_urub >= 1000000' <<<"$rep" >/dev/null || {
+    echo "Report mismatch for period=${period}: $rep" >&2
+    exit 1
+  }
 done
 
 echo "[6/9] Running child task -> bonus -> conversion -> savings vault flow..."
-vault_json="$(api_call POST /api/v1/vaults "$admin_tok" "{\"owner_id\":\"${child_id}\",\"title\":\"На велосипед\",\"goal_amount_urub\":2000000,\"rate_bps\":12000,\"policy\":\"flexible\"}")"
+vault_json="$(api_call POST /api/v1/vaults "$admin_tok" "{\"owner_id\":\"${child_id}\",\"title\":\"На велосипед\",\"goal_amount_urub\":2000000,\"rate_bps\":100000,\"policy\":\"flexible\"}")"
 vault_id="$(jq -er '.vault_id' <<<"$vault_json")"
 
 task_json="$(api_call POST /api/v1/tasks "$admin_tok" "{\"title\":\"Прочитать книгу\",\"description\":\"3 главы\",\"reward_ubonus\":50,\"assignee_id\":\"${child_id}\"}")"
@@ -129,8 +132,14 @@ echo "Height after downtime & accrue: $height_after"
 [ "$height_after" -gt "$height_before" ] || { echo "Block height did not grow" >&2; exit 1; }
 
 dash_after="$(api_call GET /api/v1/dashboard "$admin_tok")"
-jq -e --arg h "$exp_hash" '.transactions[] | select(.tx_hash == $h) | .comment == "Продукты и овощи"' <<<"$dash_after" >/dev/null
-jq -e --argjson vid "$vault_id" '.vaults[] | select(.vault_id == $vid) | (.principal | tonumber) == 1050000 and ((.accrued_unpaid | tonumber) > 0)' <<<"$dash_after" >/dev/null
+jq -e --arg h "$exp_hash" '.transactions[] | select(.tx_hash == $h) | .comment == "Продукты и овощи"' <<<"$dash_after" >/dev/null || {
+  echo "Expected updated annotation in dashboard: $dash_after" >&2
+  exit 1
+}
+jq -e --argjson vid "$vault_id" '.vaults[] | select(.vault_id == $vid) | (.principal | tonumber) == 1050000 and ((.accrued_unpaid | tonumber) > 0)' <<<"$dash_after" >/dev/null || {
+  echo "Vault accrual assertion failed: $(jq -c '.vaults' <<<"$dash_after")" >&2
+  exit 1
+}
 
 echo "[9/9] Verifying dual-volume backup (0600) and restore..."
 ./scripts/backup.sh "$TMP_BACKUP"

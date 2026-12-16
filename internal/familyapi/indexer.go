@@ -226,6 +226,9 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 					OnchainMemo:   memo,
 				})
 				evIdx++
+			} else if ev.Attributes["TokenName"] != "" && ev.Attributes["TokenSymbol"] != "" {
+				// Token creation bootstrap tx (x/token MsgCreateToken) — do not treat initial 1-unit mint as external transfer.
+				hasDomainEvent = true
 			}
 		}
 	}

@@ -956,7 +956,14 @@ func (s *Store) BuildReport(ctx context.Context, period, slice, targetAddr strin
 		if isInternal(opKind, sender, recipient, catID) {
 			return false
 		}
-		return opKind == "expense" || opKind == "transfer"
+		if opKind == "expense" {
+			return true
+		}
+		if opKind == "transfer" {
+			_, sFam := familyAddrs[sender]
+			return sFam
+		}
+		return false
 	}
 
 	queryPeriod := func(start, end int64) (total int64, excluded int64, byCat map[string]*ReportCategoryRow, byMember map[string]*ReportMemberRow, err error) {
