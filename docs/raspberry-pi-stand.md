@@ -67,12 +67,19 @@ docker compose down
 | `RPC_BIND_ADDR` / `RPC_PORT` | `127.0.0.1` / `26657` | Адрес и порт CometBFT RPC |
 | `REST_BIND_ADDR` / `REST_PORT` | `127.0.0.1` / `1317` | Адрес и порт Cosmos REST API |
 | `GRPC_BIND_ADDR` / `GRPC_PORT` | `127.0.0.1` / `9090` | Адрес и порт gRPC |
+| `API_BIND_ADDR` / `API_PORT` | `0.0.0.0` / `8080` | Адрес и порт веб-интерфейса и REST API `family-api` |
+| `FAMILY_TIMEZONE` | `Europe/Moscow` | Часовой пояс для календарных отчётов `неделя / месяц / год` |
+| `WALLET_MASTER_KEY` | *(автогенерация 0600)* | 32-байтный hex/base64 мастер-ключ шифрования кошельков AES-256-GCM |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URL` | *(пусто — LAN-режим)* | Настройки Google OAuth2 (если пусто — `google_enabled: false`) |
+| `API_MEM_LIMIT` / `API_GOMEMLIMIT` | `256m` / `192MiB` | Лимит памяти контейнера `family-api` (для RPi 4B 2 ГБ: `128m` / `96MiB`) |
 
-## Бэкап и восстановление
+Шаблон всех переменных находится в [`.env.example`](../.env.example).
+
+## Бэкап и восстановление обоих томов
 
 ### Бэкап
 
-Скрипт `scripts/backup.sh` безопасно останавливает контейнер (если он запущен) для консистентного снимка LevelDB/IAVL, архивирует содержимое volume `/var/lib/firmachain` в `.tar.gz`, выводит SHA-256 и снова запускает контейнер:
+Скрипт `scripts/backup.sh` безопасно останавливает `family-api` и `firmachain` (если запущены) для консистентного снимка SQLite WAL и LevelDB/IAVL, архивирует оба тома (`firmachain_data` + `family_api_data`) в единый `.tar.gz` с правами `0600`, выводит SHA-256 и перезапускает сервисы. Работает также после `docker compose down`:
 
 ```bash
 ./scripts/backup.sh
@@ -82,13 +89,21 @@ docker compose down
 
 ### Восстановление
 
-Скрипт `scripts/restore.sh` проверяет целостность архива (`.initialized` и `config/genesis.json`), останавливает контейнер, очищает volume, распаковывает архив с правами пользователя `10001:10001` и запускает контейнер обратно:
+Скрипт `scripts/restore.sh` проверяет целостность архива, останавливает сервисы, распаковывает оба тома с владельцем `10001:10001` и запускает стек обратно:
 
 ```bash
 ./scripts/restore.sh ./backups/my-node-backup.tar.gz
 ```
 
 Для восстановления без автоматического запуска передайте `--no-start`.
+
+## Сквозной e2e-автотест полного стека
+
+```bash
+./scripts/test-e2e.sh
+```
+
+Скрипт поднимает `firmachain + family-api`, проверяет регистрацию админа «Центробанк», создание родителя и ребёнка с PIN, автопривязку `firma1...`, эмиссию, переводы, внешние траты, оптимистическую блокировку аннотаций (`HTTP 409`), отчёты за неделю/месяц/год, детские задания, бонусы, конвертацию, копилку с календарными процентами после `docker compose down` → паузы → `up -d`, и цикл `backup.sh` (`0600`) → `restore.sh`.
 
 ## Автотест устойчивости к простоям
 

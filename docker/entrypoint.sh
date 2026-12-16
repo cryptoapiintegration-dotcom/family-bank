@@ -42,7 +42,7 @@ if [ "${1:-start}" = "start" ] && [ ! -f "$home/.initialized" ]; then
   mkdir -p -- "$home"
   # An unmarked pre-existing node may contain valuable chain state. Never adopt it.
   if [ ! -f "$home/.initializing" ]; then
-    for name in config data keyring-test validator-key.txt .init-work; do
+    for name in config data keyring-test validator-key.txt bootstrap-treasury.json .init-work; do
       if [ -e "$home/$name" ] || [ -L "$home/$name" ]; then
         echo "Refusing to overwrite unmarked node state: $home/$name" >&2
         exit 1
@@ -73,6 +73,14 @@ if [ "${1:-start}" = "start" ] && [ ! -f "$home/.initialized" ]; then
     "$bin" keys add validator --keyring-backend test --home "$home" >"$home/validator-key.txt" 2>&1
     chmod 600 "$home/validator-key.txt"
     "$bin" genesis add-genesis-account validator 1000000000000000000000000000ufct --keyring-backend test --home "$home"
+    # Create dedicated treasury bootstrap account for family-api (urub/ubonus creation, wasm deploy, 1ufct wallet activation).
+    "$bin" keys add treasury --keyring-backend test --home "$home" >/dev/null 2>&1
+    treasury_addr="$("$bin" keys show treasury -a --keyring-backend test --home "$home")"
+    treasury_priv_hex="$(printf 'y\n' | "$bin" keys export treasury --unarmored-hex --unsafe --keyring-backend test --home "$home" 2>/dev/null | tr -d '\r' | grep -E '^[0-9a-fA-F]{64}$' | tail -n 1)"
+    jq -n --arg address "$treasury_addr" --arg priv_key_hex "$treasury_priv_hex" \
+      '{address: $address, priv_key_hex: $priv_key_hex}' > "$home/bootstrap-treasury.json"
+    chmod 600 "$home/bootstrap-treasury.json"
+    "$bin" genesis add-genesis-account "$treasury_addr" 1000000000000000000000000ufct --home "$home"
     "$bin" genesis gentx validator 100000000000000000000000ufct --chain-id "$chain_id" --keyring-backend test --home "$home" >/dev/null 2>&1
     "$bin" genesis collect-gentxs --home "$home" >/dev/null 2>&1
     "$bin" genesis validate --home "$home"
@@ -119,7 +127,7 @@ if [ "${1:-start}" = "start" ] && [ ! -f "$home/.initialized" ]; then
   fi
   check_chain_id "$cfg/genesis.json"
   # A failed publish is retried from a fresh staging home under the intent marker.
-  for name in config data keyring-test validator-key.txt; do
+  for name in config data keyring-test validator-key.txt bootstrap-treasury.json; do
     rm -rf -- "$final_home/$name"
     if [ -e "$home/$name" ]; then mv -- "$home/$name" "$final_home/$name"; fi
   done
