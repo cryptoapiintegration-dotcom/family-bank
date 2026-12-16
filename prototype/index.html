@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Семейный банк — Кликабельный прототип интерфейса (FirmaChain)</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Основная навигация">
+      <div class="brand-box">
+        <div class="brand-logo" aria-hidden="true">СБ</div>
+        <div>
+          <div class="brand-title">Семейный банк</div>
+          <div class="brand-subtitle">Домашний реестр • FirmaChain</div>
+        </div>
+      </div>
+
+      <div class="nav-section-label">Разделы кошелька</div>
+      <ul class="nav-list" role="tablist">
+        <li>
+          <button type="button" class="nav-btn active" data-screen="dashboard" data-testid="nav-dashboard">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="9" rx="1.5"></rect>
+              <rect x="14" y="3" width="7" height="5" rx="1.5"></rect>
+              <rect x="14" y="12" width="7" height="9" rx="1.5"></rect>
+              <rect x="3" y="16" width="7" height="5" rx="1.5"></rect>
+            </svg>
+            <span>Главная • Балансы</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="nav-btn" data-screen="transactions" data-testid="nav-transactions">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+            <span>Лента транзакций</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="nav-btn" data-screen="reports" data-testid="nav-reports">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="20" x2="18" y2="10"></line>
+              <line x1="12" y1="20" x2="12" y2="4"></line>
+              <line x1="6" y1="20" x2="6" y2="14"></line>
+            </svg>
+            <span>Отчёты и траты</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="nav-btn" data-screen="kids" data-testid="nav-kids">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+            </svg>
+            <span>Детский кабинет</span>
+            <span class="nav-badge" id="nav-kids-badge">2</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="nav-btn" data-screen="piggy" data-testid="nav-piggy">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <polyline points="12 7 12 12 15.5 14"></polyline>
+            </svg>
+            <span>Копилка с %</span>
+          </button>
+        </li>
+      </ul>
+
+      <div class="node-card" aria-label="Состояние домашнего сервера">
+        <div class="node-header">
+          <span class="status-dot" id="node-status-dot"></span>
+          <span>Узел Raspberry Pi 4B</span>
+        </div>
+        <div class="node-meta num">
+          <div>Блок FirmaChain: <strong id="node-block-height">#1 482</strong></div>
+          <div>Календарь узла: <strong id="node-clock-label">16 дек 2026</strong></div>
+          <div style="margin-top:4px;color:#6ee7b7;">create_empty_blocks = false</div>
+          <div style="color:#94a3b8;">Устойчив к выключениям питания</div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title" id="page-title">Семейные балансы и обзор</h1>
+          <p class="page-subtitle" id="page-subtitle">Общий бюджет семьи, счета родителей и детей, быстрые операции</p>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="role-switch" role="group" aria-label="Переключение режима Родитель или Ребёнок">
+            <button type="button" class="role-switch-btn active" data-role="parent" data-testid="switch-role-parent">
+              Родитель
+            </button>
+            <button type="button" class="role-switch-btn" data-role="child" data-testid="switch-role-child">
+              Ребёнок
+            </button>
+          </div>
+
+          <div class="profile-select-wrap">
+            <span class="avatar-sm" id="active-avatar" style="background:#2563eb;">АС</span>
+            <select id="profile-select" class="profile-select" aria-label="Выбор члена семьи" data-testid="profile-select"></select>
+          </div>
+
+          <button type="button" class="reset-btn" data-action="reset-demo" title="Сбросить демо-состояние прототипа">
+            Сброс демо
+          </button>
+        </div>
+      </header>
+
+      <main class="content-area" id="screen-container"></main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal-card" id="modal-body" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
