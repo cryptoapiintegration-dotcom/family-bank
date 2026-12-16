@@ -68,13 +68,19 @@ fi
 api_vol="$(resolve_volume "$API_SERVICE" "/var/lib/family-api" "family_api_data")"
 
 chain_cid="$(dc ps -a -q "$CHAIN_SERVICE" | head -n 1 || true)"
+image_name=""
 if [ -n "$chain_cid" ]; then
   image_name="$(docker inspect -f '{{.Config.Image}}' "$chain_cid")"
 else
-  image_name="$(dc config --images | head -n 1)"
+  for candidate in $(dc config --images); do
+    if docker image inspect "$candidate" >/dev/null 2>&1; then
+      image_name="$candidate"
+      break
+    fi
+  done
 fi
 if [ -z "$image_name" ] || ! docker image inspect "$image_name" >/dev/null 2>&1; then
-  echo "Error: helper image '$image_name' is not available locally." >&2
+  echo "Error: no local helper image available from docker-compose.yml." >&2
   exit 1
 fi
 

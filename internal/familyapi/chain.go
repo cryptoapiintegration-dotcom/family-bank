@@ -196,7 +196,7 @@ func (c *HTTPChainClient) TotalSupply(ctx context.Context, denom string) (int64,
 }
 
 func (c *HTTPChainClient) TokenExists(ctx context.Context, tokenID string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/firmachain/firmachain/token/token_data/"+url.PathEscape(tokenID), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/firmachain/firmachain/token/tokenData/"+url.PathEscape(tokenID), nil)
 	if err != nil {
 		return false, err
 	}
@@ -205,14 +205,17 @@ func (c *HTTPChainClient) TokenExists(ctx context.Context, tokenID string) (bool
 		return false, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(string(body)), "not found") {
 		return false, nil
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return true, nil
 	}
-	return false, fmt.Errorf("token check %s returned status %d", tokenID, resp.StatusCode)
+	return false, fmt.Errorf("token check %s returned status %d: %s", tokenID, resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 func (c *HTTPChainClient) getAccountNumbers(ctx context.Context, addr string) (accNum uint64, seq uint64, err error) {
