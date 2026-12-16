@@ -157,14 +157,25 @@ log "Node ready at height=$initial_height"
 create_empty_cfg="$(dc exec -T "$SERVICE" grep -E '^create_empty_blocks = ' /var/lib/firmachain/config/config.toml | awk -F'= ' '{print $2}' | tr -d '[:space:]')"
 [ "$create_empty_cfg" = "false" ] || fail "Expected create_empty_blocks=false in config.toml, got: $create_empty_cfg"
 
+decode_legacy_dec() {
+  local raw="$1"
+  if [[ "$raw" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    printf '%s' "$raw"
+  else
+    printf '%s' "$raw" | base64 -d 2>/dev/null || printf '%s' "$raw"
+  fi
+}
+
 slashing_json="$(fc_exec q slashing params --home /var/lib/firmachain --output json)"
 signed_window="$(printf '%s' "$slashing_json" | dc exec -T "$SERVICE" jq -r '.params.signed_blocks_window // .signed_blocks_window')"
-min_signed="$(printf '%s' "$slashing_json" | dc exec -T "$SERVICE" jq -r '.params.min_signed_per_window // .min_signed_per_window')"
-slash_downtime="$(printf '%s' "$slashing_json" | dc exec -T "$SERVICE" jq -r '.params.slash_fraction_downtime // .slash_fraction_downtime')"
+min_signed_raw="$(printf '%s' "$slashing_json" | dc exec -T "$SERVICE" jq -r '.params.min_signed_per_window // .min_signed_per_window')"
+slash_downtime_raw="$(printf '%s' "$slashing_json" | dc exec -T "$SERVICE" jq -r '.params.slash_fraction_downtime // .slash_fraction_downtime')"
+min_signed="$(decode_legacy_dec "$min_signed_raw")"
+slash_downtime="$(decode_legacy_dec "$slash_downtime_raw")"
 log "Config verified: create_empty_blocks=$create_empty_cfg"
-log "Slashing params: signed_blocks_window=$signed_window min_signed_per_window=$min_signed slash_fraction_downtime=$slash_downtime"
-[ "$min_signed" = "0.000000000000000000" ] || fail "Expected min_signed_per_window=0.000000000000000000, got: $min_signed"
-[ "$slash_downtime" = "0.000000000000000000" ] || fail "Expected slash_fraction_downtime=0.000000000000000000, got: $slash_downtime"
+log "Slashing params: signed_blocks_window=$signed_window min_signed_per_window=$min_signed (raw=$min_signed_raw) slash_fraction_downtime=$slash_downtime (raw=$slash_downtime_raw)"
+[[ "$min_signed" =~ ^0(\.0+)?$ ]] || fail "Expected min_signed_per_window=0, got: $min_signed (raw=$min_signed_raw)"
+[[ "$slash_downtime" =~ ^0(\.0+)?$ ]] || fail "Expected slash_fraction_downtime=0, got: $slash_downtime (raw=$slash_downtime_raw)"
 
 val_status_before="$(check_validator_healthy)"
 log "Validator (initial): $val_status_before"
