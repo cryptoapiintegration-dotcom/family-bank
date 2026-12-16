@@ -81,7 +81,7 @@ wait_for_node() {
     if status_json="$(dc exec -T "$SERVICE" curl -sf http://127.0.0.1:26657/status 2>/dev/null)"; then
       local height catching_up
       height="$(printf '%s' "$status_json" | dc exec -T "$SERVICE" jq -r '.result.sync_info.latest_block_height // "0"')"
-      catching_up="$(printf '%s' "$status_json" | dc exec -T "$SERVICE" jq -r '.result.sync_info.catching_up // true')"
+      catching_up="$(printf '%s' "$status_json" | dc exec -T "$SERVICE" jq -r 'if .result.sync_info.catching_up == false then "false" else "true" end')"
       if [ "$catching_up" = "false" ] && [ "${height:-0}" -ge 1 ]; then
         printf '%s' "$height"
         return 0
@@ -129,7 +129,7 @@ check_validator_healthy() {
   local val_json status jailed tokens
   val_json="$(fc_exec q staking validators --home /var/lib/firmachain --output json)"
   status="$(printf '%s' "$val_json" | dc exec -T "$SERVICE" jq -r '.validators[0].status')"
-  jailed="$(printf '%s' "$val_json" | dc exec -T "$SERVICE" jq -r '.validators[0].jailed')"
+  jailed="$(printf '%s' "$val_json" | dc exec -T "$SERVICE" jq -r 'if .validators[0].jailed == true then "true" else "false" end')"
   tokens="$(printf '%s' "$val_json" | dc exec -T "$SERVICE" jq -r '.validators[0].tokens')"
   [ "$status" = "BOND_STATUS_BONDED" ] || fail "Expected validator BOND_STATUS_BONDED, got: $status"
   [ "$jailed" = "false" ] || fail "Expected validator jailed=false, got: $jailed"
