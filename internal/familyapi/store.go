@@ -608,6 +608,45 @@ func (s *Store) MarkInviteUsed(ctx context.Context, code, userID string, nowUnix
 	return nil
 }
 
+func (s *Store) ReserveInvite(ctx context.Context, code, reservationToken string, nowUnix int64) (*Invite, error) {
+	norm := strings.ToUpper(strings.TrimSpace(code))
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE invites SET used_by = ?, used_at_utc = ? WHERE code = ? AND used_by = '' AND expires_at_utc > ?`,
+		reservationToken, nowUnix, norm, nowUnix,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetInvite(ctx, norm)
+}
+
+func (s *Store) FinalizeInviteReservation(ctx context.Context, code, reservationToken, userID string, nowUnix int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE invites SET used_by = ?, used_at_utc = ? WHERE code = ? AND used_by = ?`,
+		userID, nowUnix, strings.ToUpper(strings.TrimSpace(code)), reservationToken,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ReleaseInviteReservation(ctx context.Context, code, reservationToken string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE invites SET used_by = '', used_at_utc = 0 WHERE code = ? AND used_by = ?`,
+		strings.ToUpper(strings.TrimSpace(code)), reservationToken,
+	)
+	return err
+}
+
 func (s *Store) ListInvites(ctx context.Context) ([]Invite, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT code, role, created_by, expires_at_utc, used_by, used_at_utc, created_at_utc FROM invites ORDER BY created_at_utc DESC`,

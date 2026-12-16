@@ -9,8 +9,8 @@
    - Базовые образы (`golang:1.23.4-alpine3.20` и `alpine:3.20.3`) закреплены по мультиархитектурным digest-индексам.
 2. **Бережное отношение к SD-карте и памяти (Raspberry Pi 4B):**
    - `create_empty_blocks = false` и `create_empty_blocks_interval = "0s"` в `config.toml` — отключает безусловный выпуск пустых блоков в CometBFT (в Cosmos SDK v0.50 модули `x/mint` и `x/slashing` обновляют `AppHash` на каждом блоке, поэтому фактический интервал между блоками при простое задаётся `TIMEOUT_COMMIT`, который при необходимости можно увеличить для снижения нагрузки на SD-карту).
-   - Pruning состояния (`pruning = "custom"`, `pruning-keep-recent = "100"`, `pruning-interval = "50"`) и ограниченный кеш IAVL (`iavl-cache-size = 100000`) в `app.toml`.
-   - Лимиты памяти и логов в `docker-compose.yml`: `mem_limit: 1536m`, `GOMEMLIMIT: 1024MiB`, `GOGC: 50`, ротация логов `json-file` (`max-size: 10m`, `max-file: 3`).
+   - Pruning состояния (`pruning = "custom"`, `pruning-keep-recent = "1000"`, `pruning-interval = "50"`) и ограниченный кеш IAVL (`iavl-cache-size = 50000`) в `app.toml`.
+   - Лимиты памяти и логов в `docker-compose.yml`: `mem_limit: 1536m`, `GOMEMLIMIT: 1100MiB`, `GOGC: 75`, ротация логов `json-file` (`max-size: 10m`, `max-file: 3`).
    - `stop_grace_period: 30s` для корректного сброса LevelDB/IAVL на диск при остановке.
 3. **Устойчивость к длительным простоям (час, день, неделя):**
    - При инициализации локального genesis в `docker/entrypoint.sh` задаются параметры модуля `x/slashing`:

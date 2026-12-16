@@ -546,21 +546,21 @@ func (s *Server) handleAuthInviteRegister(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	inv, err := s.store.GetInvite(ctx, req.Code)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "инвайт-код не найден")
-		return
-	}
 	now := time.Now().UTC().Unix()
-	if inv.UsedBy != "" || inv.ExpiresAtUTC <= now {
-		writeError(w, http.StatusBadRequest, "инвайт-код уже использован или истёк")
-		return
-	}
 	if strings.TrimSpace(req.DisplayName) == "" {
 		writeError(w, http.StatusBadRequest, "display_name is required")
 		return
 	}
-	if inv.Role == "child" {
+	invCheck, err := s.store.GetInvite(ctx, req.Code)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "инвайт-код не найден")
+		return
+	}
+	if invCheck.UsedBy != "" || invCheck.ExpiresAtUTC <= now {
+		writeError(w, http.StatusBadRequest, "инвайт-код уже использован или истёк")
+		return
+	}
+	if invCheck.Role == "child" {
 		if !pinRegexp.MatchString(req.Pin) {
 			writeError(w, http.StatusBadRequest, "для ребёнка требуется PIN из 4–6 цифр")
 			return
@@ -572,8 +572,16 @@ func (s *Server) handleAuthInviteRegister(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	reserveToken := "pending:" + uuid.NewString()
+	inv, err := s.store.ReserveInvite(ctx, invCheck.Code, reserveToken, now)
+	if err != nil {
+		writeError(w, http.StatusConflict, "инвайт-код уже был использован или истёк")
+		return
+	}
+
 	u, err := s.createProvisionedUser(ctx, req.Login, req.DisplayName, req.Relation, inv.Role, "", req.Password, req.Pin, 0)
 	if err != nil {
+		_ = s.store.ReleaseInviteReservation(ctx, inv.Code, reserveToken)
 		if errors.Is(err, ErrAlreadyExists) {
 			writeError(w, http.StatusConflict, "пользователь с таким логином уже существует")
 			return
@@ -581,8 +589,8 @@ func (s *Server) handleAuthInviteRegister(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := s.store.MarkInviteUsed(ctx, inv.Code, u.ID, now); err != nil {
-		writeError(w, http.StatusConflict, "инвайт-код уже был использован")
+	if err := s.store.FinalizeInviteReservation(ctx, inv.Code, reserveToken, u.ID, now); err != nil {
+		writeError(w, http.StatusInternalServerError, "не удалось зафиксировать использование инвайт-кода: "+err.Error())
 		return
 	}
 
@@ -737,17 +745,22 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else if purpose == "invite" && inviteCode != "" {
-			inv, iErr := s.store.GetInvite(ctx, inviteCode)
-			if iErr != nil || inv.UsedBy != "" || inv.ExpiresAtUTC <= now {
+			reserveToken := "pending:" + uuid.NewString()
+			inv, iErr := s.store.ReserveInvite(ctx, inviteCode, reserveToken, now)
+			if iErr != nil {
 				writeError(w, http.StatusBadRequest, "invalid or expired invite code")
 				return
 			}
 			u, err = s.createProvisionedUser(ctx, ui.Email, displayName, "", inv.Role, ui.Sub, "", "", 0)
 			if err != nil {
+				_ = s.store.ReleaseInviteReservation(ctx, inv.Code, reserveToken)
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			_ = s.store.MarkInviteUsed(ctx, inv.Code, u.ID, now)
+			if err := s.store.FinalizeInviteReservation(ctx, inv.Code, reserveToken, u.ID, now); err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to finalize invite: "+err.Error())
+				return
+			}
 		} else {
 			writeError(w, http.StatusForbidden, "аккаунт Google не привязан к семье; используйте инвайт-код")
 			return

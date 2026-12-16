@@ -283,6 +283,8 @@ fn exec_fund_interest_reserve(deps: DepsMut, info: MessageInfo) -> Result<Respon
         .collect::<StdResult<Vec<_>>>()?;
 
     let mut settled_total = Uint128::zero();
+    let mut bank_msgs: Vec<BankMsg> = Vec::new();
+    let mut payout_events: Vec<Event> = Vec::new();
     for vid in vault_ids {
         if remaining.is_zero() {
             break;
@@ -294,10 +296,23 @@ fn exec_fund_interest_reserve(deps: DepsMut, info: MessageInfo) -> Result<Respon
                 .unfunded_interest_urub
                 .checked_sub(pay)
                 .map_err(|_| ContractError::Overflow {})?;
-            vault.accrued_unpaid = vault
-                .accrued_unpaid
-                .checked_add(pay)
-                .map_err(|_| ContractError::Overflow {})?;
+            if vault.closed {
+                bank_msgs.push(BankMsg::Send {
+                    to_address: vault.owner.to_string(),
+                    amount: vec![Coin::new(pay, config.rub_denom.clone())],
+                });
+                payout_events.push(
+                    Event::new("interest_payout")
+                        .add_attribute("vault_id", vid.to_string())
+                        .add_attribute("owner", vault.owner.clone())
+                        .add_attribute("amount", pay),
+                );
+            } else {
+                vault.accrued_unpaid = vault
+                    .accrued_unpaid
+                    .checked_add(pay)
+                    .map_err(|_| ContractError::Overflow {})?;
+            }
             vault.total_interest_earned = vault
                 .total_interest_earned
                 .checked_add(pay)
@@ -318,12 +333,15 @@ fn exec_fund_interest_reserve(deps: DepsMut, info: MessageInfo) -> Result<Respon
         .map_err(|_| ContractError::Overflow {})?;
     CONFIG.save(deps.storage, &config)?;
 
-    Ok(Response::new().add_event(
-        Event::new("interest_reserve_funded")
-            .add_attribute("amount", amount)
-            .add_attribute("settled_unfunded", settled_total)
-            .add_attribute("interest_reserve_urub", config.interest_reserve_urub),
-    ))
+    Ok(Response::new()
+        .add_messages(bank_msgs)
+        .add_events(payout_events)
+        .add_event(
+            Event::new("interest_reserve_funded")
+                .add_attribute("amount", amount)
+                .add_attribute("settled_unfunded", settled_total)
+                .add_attribute("interest_reserve_urub", config.interest_reserve_urub),
+        ))
 }
 
 fn exec_fund_redemption_reserve(
@@ -1809,5 +1827,86 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn test_closed_vault_unfunded_interest_paid_directly_to_owner() {
+        let mut deps = mock_dependencies();
+        let mut env = mock_env();
+        let parent = deps.api.addr_make("parent");
+        let child = deps.api.addr_make("child");
+        setup_contract(&mut deps, &env, &parent, &child);
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child.to_string()),
+                title: "Закрытая с долгом".to_string(),
+                goal_amount: None,
+                rate_bps: 1200,
+                withdrawal_policy: WithdrawalPolicyInput::Flexible {},
+            },
+        )
+        .unwrap();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[Coin::new(1_000_000u128, "urub")]),
+            ExecuteMsg::DepositToVault {
+                vault_id: 1,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+
+        // Advance 7 days with 0 interest reserve -> 2301 urub goes to unfunded_interest_urub.
+        env.block.time = env.block.time.plus_seconds(7 * 86_400);
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::CloseVault {
+                vault_id: 1,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+
+        let closed_v: SavingsVault =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Vault { vault_id: 1 }).unwrap())
+                .unwrap();
+        assert!(closed_v.closed);
+        assert_eq!(closed_v.unfunded_interest_urub, Uint128::new(2301));
+        assert_eq!(closed_v.accrued_unpaid, Uint128::zero());
+
+        // Funding the interest reserve must pay the closed vault's debt directly to owner.
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(5_000u128, "urub")]),
+            ExecuteMsg::FundInterestReserve {},
+        )
+        .unwrap();
+        assert_eq!(res.messages.len(), 1);
+        assert_eq!(
+            res.messages[0].msg,
+            cosmwasm_std::CosmosMsg::Bank(BankMsg::Send {
+                to_address: child.to_string(),
+                amount: vec![Coin::new(2301u128, "urub")],
+            })
+        );
+
+        let settled_v: SavingsVault =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Vault { vault_id: 1 }).unwrap())
+                .unwrap();
+        assert_eq!(settled_v.unfunded_interest_urub, Uint128::zero());
+        assert_eq!(settled_v.accrued_unpaid, Uint128::zero());
+
+        let cfg: Config =
+            from_json(query(deps.as_ref(), env, QueryMsg::Config {}).unwrap()).unwrap();
+        assert_eq!(cfg.interest_reserve_urub, Uint128::new(2699));
     }
 }

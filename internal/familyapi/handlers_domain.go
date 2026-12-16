@@ -160,7 +160,10 @@ func (s *Server) listMembersWithBalances(ctx context.Context) ([]MemberWithBalan
 	out := make([]MemberWithBalances, 0, len(users))
 	var grandTotal int64
 	for _, u := range users {
-		bals, _ := s.chain.Balances(ctx, u.WalletAddr)
+		bals, err := s.chain.Balances(ctx, u.WalletAddr)
+		if err != nil {
+			return nil, 0, fmt.Errorf("chain balances for %s: %w", u.WalletAddr, err)
+		}
 		rub := bals[DefaultRubDenom]
 		bonus := bals[DefaultBonusDenom]
 		grandTotal += rub
@@ -179,21 +182,57 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	members, grandTotal, err := s.listMembersWithBalances(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	st, _ := s.chain.Status(ctx)
-	totalSupply, _ := s.chain.TotalSupply(ctx, DefaultRubDenom)
-	cfgView, _ := s.queryContractConfig(ctx)
-	tasks, _ := s.queryTasks(ctx)
-	vaults, _ := s.queryVaultsWithPreview(ctx)
-	txs, _ := s.store.ListLedger(ctx, 200)
-	cats, _ := s.store.ListCategories(ctx)
+	st, err := s.chain.Status(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "chain status: "+err.Error())
+		return
+	}
+	totalSupply, err := s.chain.TotalSupply(ctx, DefaultRubDenom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "chain total supply: "+err.Error())
+		return
+	}
+	cfgView, err := s.queryContractConfig(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "contract config: "+err.Error())
+		return
+	}
+	tasks, err := s.queryTasks(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "contract tasks: "+err.Error())
+		return
+	}
+	vaults, err := s.queryVaultsWithPreview(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "contract vaults: "+err.Error())
+		return
+	}
+	txs, err := s.store.ListLedger(ctx, 200)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list ledger: "+err.Error())
+		return
+	}
+	cats, err := s.store.ListCategories(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list categories: "+err.Error())
+		return
+	}
 	invites := []Invite{}
 	if cur.Role == "admin" {
-		invites, _ = s.store.ListInvites(ctx)
+		invites, err = s.store.ListInvites(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "list invites: "+err.Error())
+			return
+		}
 	}
-	bankName, _ := s.store.GetSetting(ctx, "bank_name")
+	bankName, err := s.store.GetSetting(ctx, "bank_name")
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, "get bank_name: "+err.Error())
+		return
+	}
 	if bankName == "" {
 		bankName = "Семейный банк"
 	}
@@ -219,7 +258,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	members, grandTotal, err := s.listMembersWithBalances(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -277,11 +316,15 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request) {
 				"daily_limit_urub": strconv.FormatInt(req.DailyLimitUrub, 10),
 			},
 		})
-		_, _ = s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, "set child limit", &wasmtypes.MsgExecuteContract{
+		if _, err := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, "set child limit", &wasmtypes.MsgExecuteContract{
 			Sender:   s.boot.TreasuryAddr,
 			Contract: s.boot.ContractAddr,
 			Msg:      payload,
-		})
+		}); err != nil {
+			_ = s.store.UpdateUserDailyLimit(ctx, u.ID, 0)
+			writeError(w, http.StatusBadGateway, "не удалось установить дневной лимит в контракте: "+err.Error())
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{"member": u})
@@ -750,9 +793,16 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 
 	targetAddr := cur.WalletAddr
 	if slice == "relative" && memberID != "" {
-		if u, err := s.store.GetUserByID(ctx, memberID); err == nil {
-			targetAddr = u.WalletAddr
+		u, err := s.store.GetUserByID(ctx, memberID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeError(w, http.StatusNotFound, "участник семьи не найден")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
+		targetAddr = u.WalletAddr
 	}
 	rep, err := s.store.BuildReport(ctx, period, slice, targetAddr, time.Now().UTC(), s.cfg.Location())
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 type mockChainClient struct {
 	height         int64
 	balances       map[string]map[string]int64
+	balancesErr    error
 	supply         map[string]int64
 	broadcastCount int
 }
@@ -39,6 +41,9 @@ func (m *mockChainClient) Status(ctx context.Context) (*NodeStatus, error) {
 }
 
 func (m *mockChainClient) Balances(ctx context.Context, addr string) (map[string]int64, error) {
+	if m.balancesErr != nil {
+		return nil, m.balancesErr
+	}
 	if b, ok := m.balances[addr]; ok {
 		return b, nil
 	}
@@ -440,5 +445,90 @@ func TestAnnotationOptimisticLockingAndReports(t *testing.T) {
 	_ = json.Unmarshal(recRel.Body.Bytes(), &repRel)
 	if repRel.TotalUrub != 15000 {
 		t.Fatalf("expected relative total 15000, got %d", repRel.TotalUrub)
+	}
+
+	recMissing := doJSONReq(t, h, http.MethodGet, "/api/v1/reports?period=month&slice=relative&member_id=does-not-exist", adminResp.Token, nil)
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown member_id, got %d: %s", recMissing.Code, recMissing.Body.String())
+	}
+}
+
+func TestInviteAtomicReservationAndChainErrorPropagation(t *testing.T) {
+	srv, store, chain := newTestServer(t, nil)
+	h := srv.Handler()
+
+	recSetup := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/setup", "", map[string]any{
+		"bank_name":    "Банк Тест",
+		"display_name": "Админ",
+		"login":        "admin",
+		"password":     "secret123",
+	})
+	if recSetup.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", recSetup.Code, recSetup.Body.String())
+	}
+	var setupResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(recSetup.Body.Bytes(), &setupResp)
+
+	// Create parent invite
+	recInv := doJSONReq(t, h, http.MethodPost, "/api/v1/family/invites", setupResp.Token, map[string]any{"role": "parent"})
+	if recInv.Code != http.StatusCreated {
+		t.Fatalf("invite create: %d %s", recInv.Code, recInv.Body.String())
+	}
+	var invResp struct {
+		Invite Invite `json:"invite"`
+	}
+	_ = json.Unmarshal(recInv.Body.Bytes(), &invResp)
+	code := invResp.Invite.Code
+
+	// 1. Store-level atomic reservation prevents double claim
+	now := time.Now().UTC().Unix()
+	if _, err := store.ReserveInvite(context.Background(), code, "pending:one", now); err != nil {
+		t.Fatalf("first ReserveInvite failed: %v", err)
+	}
+	if _, err := store.ReserveInvite(context.Background(), code, "pending:two", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on second ReserveInvite, got %v", err)
+	}
+	if err := store.ReleaseInviteReservation(context.Background(), code, "pending:one"); err != nil {
+		t.Fatalf("ReleaseInviteReservation failed: %v", err)
+	}
+
+	// 2. Duplicate login during invite-register rolls back reservation so retry succeeds
+	recDup := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/invite-register", "", map[string]any{
+		"code":         code,
+		"display_name": "Дубликат",
+		"login":        "admin",
+		"password":     "password123",
+	})
+	if recDup.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate login, got %d: %s", recDup.Code, recDup.Body.String())
+	}
+
+	recOK := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/invite-register", "", map[string]any{
+		"code":         code,
+		"display_name": "Мария",
+		"login":        "maria",
+		"password":     "password123",
+	})
+	if recOK.Code != http.StatusCreated {
+		t.Fatalf("expected 201 after rollback, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+
+	recReuse := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/invite-register", "", map[string]any{
+		"code":         code,
+		"display_name": "Повтор",
+		"login":        "other",
+		"password":     "password123",
+	})
+	if recReuse.Code != http.StatusBadRequest && recReuse.Code != http.StatusConflict {
+		t.Fatalf("expected 400/409 on reused invite, got %d: %s", recReuse.Code, recReuse.Body.String())
+	}
+
+	// 3. Dashboard returns 502 instead of silent zeros when chain fails
+	chain.balancesErr = errors.New("rpc unavailable")
+	recDash := doJSONReq(t, h, http.MethodGet, "/api/v1/dashboard", setupResp.Token, nil)
+	if recDash.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on chain failure, got %d: %s", recDash.Code, recDash.Body.String())
 	}
 }

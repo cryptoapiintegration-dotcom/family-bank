@@ -561,7 +561,7 @@ func (c *HTTPChainClient) EnsureFreshClock(ctx context.Context, contractAddr str
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-	return nil
+	return fmt.Errorf("clock guard timeout: latest block time did not catch up within 15s")
 }
 
 var (
