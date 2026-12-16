@@ -1,6 +1,7 @@
 use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{Addr, Uint128, Uint256};
 
+#[allow(unused_imports)]
 use crate::state::{ChildSpendPolicy, Config, Role, SavingsVault, Task, TaskStatus};
 
 #[cw_serde]

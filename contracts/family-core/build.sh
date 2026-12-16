@@ -9,6 +9,7 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}"
 
 mkdir -p "$OUT_DIR"
 
+RUSTFLAGS="-C link-arg=--allow-undefined -C link-arg=-s" \
 cargo build --release --target wasm32-unknown-unknown \
   --manifest-path "$SCRIPT_DIR/Cargo.toml" \
   --target-dir "$TARGET_DIR"

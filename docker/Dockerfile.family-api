@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Multi-arch build (linux/amd64, linux/arm64) for family-api + family_core.wasm + static web UI.
 
-FROM --platform=$BUILDPLATFORM rust:1.83-bookworm AS wasm-builder
+FROM --platform=$BUILDPLATFORM rust:1.88-bookworm AS wasm-builder
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends binaryen ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -9,6 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends binaryen ca-cer
 COPY contracts/family-core /src/contracts/family-core
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/contracts/family-core/target \
+    RUSTFLAGS="-C link-arg=--allow-undefined -C link-arg=-s" \
     cargo build --release --target wasm32-unknown-unknown \
       --manifest-path /src/contracts/family-core/Cargo.toml \
     && mkdir -p /out \

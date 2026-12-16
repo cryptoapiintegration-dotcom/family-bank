@@ -28,8 +28,8 @@ jobs:
       - name: Run family-api unit tests (CGO_ENABLED=0)
         run: CGO_ENABLED=0 go test -v ./internal/familyapi/...
 
-      - name: Set up Rust (wasm32-unknown-unknown)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Rust 1.88 (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@1.88.0
         with:
           targets: wasm32-unknown-unknown
 
