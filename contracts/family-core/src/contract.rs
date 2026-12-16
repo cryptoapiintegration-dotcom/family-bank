@@ -1831,11 +1831,7 @@ mod tests {
 
     #[test]
     fn test_closed_vault_unfunded_interest_paid_directly_to_owner() {
-        let mut deps = mock_dependencies();
-        let mut env = mock_env();
-        let parent = deps.api.addr_make("parent");
-        let child = deps.api.addr_make("child");
-        setup_contract(&mut deps, &env, &parent, &child);
+        let (mut deps, parent, child, mut env) = setup();
 
         execute(
             deps.as_mut(),
