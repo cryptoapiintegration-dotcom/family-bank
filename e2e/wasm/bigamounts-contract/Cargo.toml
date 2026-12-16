@@ -1,0 +1,23 @@
+[package]
+name = "bigamounts"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1
+overflow-checks = true
+
+[features]
+# set when built against cosmwasm-std 3.x (only affects the error constructor)
+std3 = []
+
+[dependencies]
+cosmwasm-std = { version = "2.2", features = ["cosmwasm_2_0"] }
+cosmwasm-schema = "2.2"
+serde = { version = "=1.0.229", default-features = false, features = ["derive"] }

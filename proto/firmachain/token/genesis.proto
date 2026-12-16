@@ -1,0 +1,12 @@
+syntax = "proto3";
+package firmachain.token;
+
+import "firmachain/token/token_data.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/firmachain/firmachain/x/token/types";
+
+// GenesisState defines the token module's genesis state.
+message GenesisState {
+    repeated TokenData tokenDataList = 1 [(gogoproto.nullable) = false];
+}

@@ -1,0 +1,48 @@
+package types
+
+import (
+	"fmt"
+
+	errorsmod "cosmossdk.io/errors"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+)
+
+// DefaultIndex is the default capability global index
+const DefaultIndex uint64 = 1
+
+// DefaultGenesis returns the default Capability genesis state
+func DefaultGenesis() *GenesisState {
+	return &GenesisState{
+		TokenDataList: []TokenData{},
+	}
+}
+
+// Validate performs basic genesis state validation returning an error upon any
+// failure. The token parameters follow the same rules as MsgCreateToken.
+func (gs GenesisState) Validate() error {
+	// Check for duplicated index in tokenData
+	tokenDataIndexMap := make(map[string]struct{})
+
+	for _, elem := range gs.TokenDataList {
+		index := string(TokenDataKey(elem.TokenID))
+		if _, ok := tokenDataIndexMap[index]; ok {
+			return fmt.Errorf("duplicated index for tokenData")
+		}
+		tokenDataIndexMap[index] = struct{}{}
+
+		if elem.TokenID != TokenIDFromSymbol(elem.Symbol) {
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "tokenID %s does not match symbol %s", elem.TokenID, elem.Symbol)
+		}
+
+		if err := ValidateTokenParams(elem.TokenID, elem.Symbol, elem.Name, elem.Decimal); err != nil {
+			return fmt.Errorf("invalid tokenData %s: %w", elem.TokenID, err)
+		}
+
+		if _, err := sdk.AccAddressFromBech32(elem.Owner); err != nil {
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid owner address of tokenData %s (%s)", elem.TokenID, err)
+		}
+	}
+
+	return nil
+}

@@ -1,0 +1,22 @@
+syntax = "proto3";
+package firmachain.token;
+
+
+option go_package = "github.com/firmachain/firmachain/x/token/types";
+
+
+// Token data representation.
+// The total supply is not stored here: bank supply is the single source of truth.
+message TokenData {
+  string tokenID = 1; 
+  string name = 2; 
+  string symbol = 3; 
+  string tokenURI = 4; 
+  uint64 decimal = 5; 
+  bool mintable = 6; 
+  bool burnable = 7; 
+  uint64 mintSequence = 8; 
+  uint64 burnSequence = 9; 
+  string owner = 10;
+}
+

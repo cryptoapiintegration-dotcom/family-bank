@@ -1,0 +1,67 @@
+# Local 3-validator FirmaChain testnet (compose project name: fce2e).
+# Driven by e2e/docker/run.sh; E2E_WORK must point at the directory produced
+# by e2e/docker/setup-genesis.sh (node0..node2 homes). Node data lives in tmpfs
+# (counted against mem_limit); nothing persistent is created.
+name: fce2e
+
+x-node: &node
+  image: ${E2E_IMAGE:-fce2e-node:local}          # built from docker/Dockerfile with NETWORK=imperium by run.sh
+  labels:
+    com.firmachain.e2e: "1"
+  mem_limit: 700m
+  memswap_limit: 700m              # == mem_limit: no swap
+  cpus: 1.0
+  environment:
+    GOMEMLIMIT: 480MiB
+    GOGC: "50"
+  logging:
+    driver: json-file
+    options:
+      max-size: 5m
+      max-file: "2"
+  entrypoint:
+    - /bin/sh
+    - -c
+    - cp -r /cfg/. /var/lib/firmachain/ && exec firmachaind start --home /var/lib/firmachain
+  restart: "no"
+
+services:
+  explorer:
+    image: nginx:alpine
+    profiles: [explorer]
+    labels:
+      com.firmachain.e2e: "1"
+    mem_limit: 48m
+    memswap_limit: 48m
+    cpus: 0.25
+    ports: ["127.0.0.1:18080:8080"]
+    volumes:
+      - ./explorer:/usr/share/nginx/html:ro
+      - ./explorer/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on: [node0, node1, node2]
+    logging:
+      driver: json-file
+      options: {max-size: 2m, max-file: "2"}
+  node0:
+    <<: *node
+    hostname: node0
+    ports: ["127.0.0.1:26657:26657", "127.0.0.1:1317:1317"]
+    volumes: ["${E2E_WORK:?set E2E_WORK}/node0:/cfg:ro"]
+    tmpfs: ["/var/lib/firmachain:uid=10001,gid=10001,mode=0700,size=300m"]
+  node1:
+    <<: *node
+    hostname: node1
+    ports: ["127.0.0.1:26667:26657", "127.0.0.1:1327:1317"]
+    volumes: ["${E2E_WORK:?set E2E_WORK}/node1:/cfg:ro"]
+    tmpfs: ["/var/lib/firmachain:uid=10001,gid=10001,mode=0700,size=300m"]
+  node2:
+    <<: *node
+    hostname: node2
+    ports: ["127.0.0.1:26677:26657", "127.0.0.1:1337:1317"]
+    volumes: ["${E2E_WORK:?set E2E_WORK}/node2:/cfg:ro"]
+    tmpfs: ["/var/lib/firmachain:uid=10001,gid=10001,mode=0700,size=300m"]
+
+networks:
+  default:
+    labels:
+      com.firmachain.e2e: "1"

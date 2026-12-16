@@ -1,0 +1,13 @@
+syntax = "proto3";
+package firmachain.contract;
+
+option go_package = "github.com/firmachain/firmachain/x/contract/types";
+
+// Contract file representation
+message ContractFile {
+  string creator = 1;
+  string fileHash = 2;
+  uint64 timeStamp = 3; 
+  repeated string ownerList = 4; 
+  string metaDataJsonString = 5; 
+}

@@ -1,0 +1,74 @@
+accounts:
+  - name: alice
+    coins: ["2000000000000000000000000ufct"]
+    mnemonic: pizza venue kangaroo desert faculty circle benefit next snap buzz gas elite speed depart clown vicious country life game choice venture wealth shrimp fault
+    cointype: 7777777
+  - name: bob
+    coins: ["1000000000000000000000000ufct"]
+    mnemonic: hope tip sick hour stamp submit coach crisp fragile plunge bargain print detect bitter lecture mouse addict until great barrel truck toilet chapter double
+    cointype: 7777777
+  - name: validator
+    coins: ["1000000000000000000000000ufct"]
+    mnemonic: patrol three crash inmate myself soon hold merge tortoise leopard celery pill affair fall second print case ignore truly interest hammer mail short kit
+    cointype: 7777777
+  - name: bob2
+    coins: ["1000000000000000000000000ufct"]
+    mnemonic: rescue guard extra cradle want hen manage vault remain noise hazard decade cat brush chat ginger clarify collect name craft dune trap south dice
+    cointype: 7777777
+validator:
+  name: validator
+  staked: "100000000000000000000ufct"
+client:
+  vuex:
+    path: "vue/src/store"
+  openapi:
+    path: "client/docs/static/openapi.yml"
+faucet:
+  name: alice
+  coins: ["5000000000000000000ufct"]
+build:
+  binary: "firmachaind"
+
+init:
+  app:
+    minimum-gas-prices: "100000000000ufct"
+
+genesis:
+  chain_id: "imperium-4"
+  app_state:
+    bank:
+      denom_metadata:
+        - description: "The native staking and fee token of FirmaChain"
+          denom_units:
+            - denom: "ufct"
+              exponent: 0
+            - denom: "fct"
+              exponent: 18
+          base: "ufct"
+          display: "fct"
+          name: "FirmaChain"
+          symbol: "FCT"
+    crisis:
+      constant_fee:
+        denom: "ufct"
+        amount: "1000000000000000"
+    gov:
+      deposit_params:
+        min_deposit:
+          - denom: "ufct"
+            amount: "10000000000000000000"
+        max_deposit_period: "60s"
+      voting_params:
+        voting_period: "60s"
+    mint:
+      params:
+        mint_denom: "ufct"
+
+    staking:
+      params:
+        unbonding_time: "60s"
+        bond_denom: "ufct"
+        min_commission_rate: "0.000000000000000000"
+    
+
+
