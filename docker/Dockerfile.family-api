@@ -2,9 +2,17 @@
 # Multi-arch build (linux/amd64, linux/arm64) for family-api + family_core.wasm + static web UI.
 
 FROM --platform=$BUILDPLATFORM rust:1.88-bookworm AS wasm-builder
+ARG BUILDARCH
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends binaryen ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
+RUN set -eu; \
+    case "${BUILDARCH:-amd64}" in \
+      amd64) barch="x86_64" ;; \
+      arm64) barch="aarch64" ;; \
+      *) echo "Unsupported BUILDARCH: ${BUILDARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --location --retry 3 --silent --show-error \
+      "https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-${barch}-linux.tar.gz" \
+      | tar -xz -C /usr/local --strip-components=1 "binaryen-version_123/bin/wasm-opt" "binaryen-version_123/lib" \
     && rustup target add wasm32-unknown-unknown
 COPY contracts/family-core /src/contracts/family-core
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

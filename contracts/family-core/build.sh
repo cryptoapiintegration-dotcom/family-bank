@@ -18,7 +18,7 @@ RAW_WASM="$TARGET_DIR/wasm32-unknown-unknown/release/family_core.wasm"
 OPT_WASM="$OUT_DIR/family_core.wasm"
 
 WASM_OPT=""
-if command -v wasm-opt >/dev/null 2>&1; then
+if command -v wasm-opt >/dev/null 2>&1 && wasm-opt --help 2>&1 | grep -q -- "--signext-lowering"; then
   WASM_OPT="$(command -v wasm-opt)"
 else
   NPM_DIR="$OUT_DIR/.binaryen-npm"
