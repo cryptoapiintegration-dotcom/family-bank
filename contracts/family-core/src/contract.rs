@@ -1,0 +1,1908 @@
+use cosmwasm_std::{
+    entry_point, to_json_binary, Addr, BankMsg, Binary, Coin, Deps, DepsMut, Env, Event,
+    MessageInfo, Order, Response, StdResult, Uint128, Uint256,
+};
+
+use crate::accrual::{checkpoint_accrual, compute_accrual};
+use crate::error::ContractError;
+use crate::msg::{
+    ExecuteMsg, InstantiateMsg, MemberEntry, MemberRoleResponse, MembersResponse,
+    PreviewVaultResponse, QueryMsg, TasksResponse, VaultsResponse, WithdrawalPolicyInput,
+};
+use crate::state::{
+    ChildSpendPolicy, Config, Role, SavingsVault, Task, TaskStatus, WithdrawalPolicy,
+    CHILD_POLICIES, CONFIG, MAX_RATE_BPS, ROLES, TASKS, VAULTS,
+};
+
+const SECONDS_PER_DAY: u64 = 86_400;
+
+#[entry_point]
+pub fn instantiate(
+    deps: DepsMut,
+    _env: Env,
+    info: MessageInfo,
+    msg: InstantiateMsg,
+) -> Result<Response, ContractError> {
+    if msg.urub_per_bonus_num == 0 || msg.bonus_den == 0 {
+        return Err(ContractError::InvalidConversionRate {});
+    }
+
+    let config = Config {
+        admin: info.sender.clone(),
+        rub_denom: msg.rub_denom,
+        bonus_denom: msg.bonus_denom,
+        urub_per_bonus_num: msg.urub_per_bonus_num,
+        bonus_den: msg.bonus_den,
+        min_convert_ubonus: msg.min_convert_ubonus,
+        interest_reserve_urub: Uint128::zero(),
+        bonus_redemption_reserve_urub: Uint128::zero(),
+        bonus_emission_pool_ubonus: Uint128::zero(),
+        clock_pulse_seq: 0,
+        next_task_id: 1,
+        next_vault_id: 1,
+    };
+    CONFIG.save(deps.storage, &config)?;
+
+    ROLES.save(deps.storage, &info.sender, &Role::Parent)?;
+
+    for p in msg.initial_parents {
+        let addr = deps.api.addr_validate(&p)?;
+        ROLES.save(deps.storage, &addr, &Role::Parent)?;
+    }
+    for c in msg.initial_children {
+        let addr = deps.api.addr_validate(&c)?;
+        ROLES.save(deps.storage, &addr, &Role::Child)?;
+    }
+
+    Ok(Response::new()
+        .add_attribute("action", "instantiate")
+        .add_attribute("admin", info.sender))
+}
+
+#[entry_point]
+pub fn execute(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    msg: ExecuteMsg,
+) -> Result<Response, ContractError> {
+    match msg {
+        ExecuteMsg::RegisterMember { address, role } => {
+            exec_register_member(deps, info, address, role)
+        }
+        ExecuteMsg::UpdateMemberRole { address, role } => {
+            exec_register_member(deps, info, address, role)
+        }
+        ExecuteMsg::SetChildSpendPolicy {
+            child,
+            daily_limit_urub,
+        } => exec_set_child_spend_policy(deps, info, child, daily_limit_urub),
+        ExecuteMsg::SetConversionRate {
+            urub_per_bonus_num,
+            bonus_den,
+            min_convert_ubonus,
+        } => exec_set_conversion_rate(
+            deps,
+            info,
+            urub_per_bonus_num,
+            bonus_den,
+            min_convert_ubonus,
+        ),
+        ExecuteMsg::FundInterestReserve {} => exec_fund_interest_reserve(deps, info),
+        ExecuteMsg::FundRedemptionReserve {} => exec_fund_redemption_reserve(deps, info),
+        ExecuteMsg::FundBonusPool {} => exec_fund_bonus_pool(deps, info),
+        ExecuteMsg::RecordExpense { memo } => exec_record_expense(deps, env, info, memo),
+        ExecuteMsg::CreateTask {
+            title,
+            description,
+            reward_ubonus,
+            assignee,
+            due_ts,
+        } => exec_create_task(deps, env, info, title, description, reward_ubonus, assignee, due_ts),
+        ExecuteMsg::ClaimTask { task_id } => exec_claim_task(deps, env, info, task_id),
+        ExecuteMsg::SubmitTask { task_id, note } => exec_submit_task(deps, env, info, task_id, note),
+        ExecuteMsg::ApproveTask { task_id } => exec_approve_task(deps, env, info, task_id),
+        ExecuteMsg::RejectTask { task_id, reason } => {
+            exec_reject_task(deps, env, info, task_id, reason)
+        }
+        ExecuteMsg::CancelTask { task_id } => exec_cancel_task(deps, env, info, task_id),
+        ExecuteMsg::ConvertBonus {
+            auto_deposit_vault_id,
+            min_block_time,
+        } => exec_convert_bonus(deps, env, info, auto_deposit_vault_id, min_block_time),
+        ExecuteMsg::CreateVault {
+            owner,
+            title,
+            goal_amount,
+            rate_bps,
+            withdrawal_policy,
+        } => exec_create_vault(deps, env, info, owner, title, goal_amount, rate_bps, withdrawal_policy),
+        ExecuteMsg::UpdateVaultRate {
+            vault_id,
+            rate_bps,
+            min_block_time,
+        } => exec_update_vault_rate(deps, env, info, vault_id, rate_bps, min_block_time),
+        ExecuteMsg::ApproveEarlyWithdrawal { vault_id } => {
+            exec_approve_early_withdrawal(deps, info, vault_id)
+        }
+        ExecuteMsg::DepositToVault {
+            vault_id,
+            min_block_time,
+        } => exec_deposit_to_vault(deps, env, info, vault_id, min_block_time),
+        ExecuteMsg::AccrueVault {
+            vault_id,
+            min_block_time,
+        } => exec_accrue_vault(deps, env, info, vault_id, min_block_time),
+        ExecuteMsg::ClaimInterest {
+            vault_id,
+            min_block_time,
+        } => exec_claim_interest(deps, env, info, vault_id, min_block_time),
+        ExecuteMsg::CapitalizeInterest {
+            vault_id,
+            min_block_time,
+        } => exec_capitalize_interest(deps, env, info, vault_id, min_block_time),
+        ExecuteMsg::WithdrawFromVault {
+            vault_id,
+            amount,
+            min_block_time,
+        } => exec_withdraw_from_vault(deps, env, info, vault_id, amount, min_block_time),
+        ExecuteMsg::CloseVault {
+            vault_id,
+            min_block_time,
+        } => exec_close_vault(deps, env, info, vault_id, min_block_time),
+        ExecuteMsg::TouchClock {} => exec_touch_clock(deps, env, info),
+    }
+}
+
+fn require_parent(deps: Deps, sender: &Addr) -> Result<(), ContractError> {
+    match ROLES.may_load(deps.storage, sender)? {
+        Some(Role::Parent) => Ok(()),
+        _ => Err(ContractError::Unauthorized {}),
+    }
+}
+
+fn require_member(deps: Deps, sender: &Addr) -> Result<Role, ContractError> {
+    ROLES
+        .may_load(deps.storage, sender)?
+        .ok_or(ContractError::Unauthorized {})
+}
+
+fn require_child(deps: Deps, sender: &Addr) -> Result<(), ContractError> {
+    match ROLES.may_load(deps.storage, sender)? {
+        Some(Role::Child) => Ok(()),
+        _ => Err(ContractError::Unauthorized {}),
+    }
+}
+
+fn require_fresh_block_time(env: &Env, min_block_time: Option<u64>) -> Result<(), ContractError> {
+    if let Some(min_ts) = min_block_time {
+        let now = env.block.time.seconds();
+        if now < min_ts {
+            return Err(ContractError::StaleBlockTime {
+                block_time: now,
+                min_block_time: min_ts,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn single_coin(info: &MessageInfo, expected_denom: &str) -> Result<Uint128, ContractError> {
+    if info.funds.len() != 1 || info.funds[0].denom != expected_denom {
+        return Err(ContractError::InvalidFunds {
+            expected: expected_denom.to_string(),
+        });
+    }
+    let amount = info.funds[0].amount;
+    if amount.is_zero() {
+        return Err(ContractError::ZeroAmount {});
+    }
+    Ok(amount)
+}
+
+fn exec_register_member(
+    deps: DepsMut,
+    info: MessageInfo,
+    address: String,
+    role: Role,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let addr = deps.api.addr_validate(&address)?;
+    ROLES.save(deps.storage, &addr, &role)?;
+
+    let role_str = match role {
+        Role::Parent => "parent",
+        Role::Child => "child",
+    };
+
+    Ok(Response::new().add_event(
+        Event::new("member_registered")
+            .add_attribute("address", addr)
+            .add_attribute("role", role_str),
+    ))
+}
+
+fn exec_set_child_spend_policy(
+    deps: DepsMut,
+    info: MessageInfo,
+    child: String,
+    daily_limit_urub: Uint128,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let child_addr = deps.api.addr_validate(&child)?;
+    let mut policy = CHILD_POLICIES
+        .may_load(deps.storage, &child_addr)?
+        .unwrap_or(ChildSpendPolicy {
+            daily_limit_urub: Uint128::zero(),
+            spent_today_urub: Uint128::zero(),
+            last_spend_day: 0,
+        });
+    policy.daily_limit_urub = daily_limit_urub;
+    CHILD_POLICIES.save(deps.storage, &child_addr, &policy)?;
+
+    Ok(Response::new().add_event(
+        Event::new("child_policy_updated")
+            .add_attribute("child", child_addr)
+            .add_attribute("daily_limit_urub", daily_limit_urub),
+    ))
+}
+
+fn exec_set_conversion_rate(
+    deps: DepsMut,
+    info: MessageInfo,
+    urub_per_bonus_num: u128,
+    bonus_den: u128,
+    min_convert_ubonus: Uint128,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    if urub_per_bonus_num == 0 || bonus_den == 0 {
+        return Err(ContractError::InvalidConversionRate {});
+    }
+    let mut config = CONFIG.load(deps.storage)?;
+    config.urub_per_bonus_num = urub_per_bonus_num;
+    config.bonus_den = bonus_den;
+    config.min_convert_ubonus = min_convert_ubonus;
+    CONFIG.save(deps.storage, &config)?;
+
+    Ok(Response::new().add_event(
+        Event::new("conversion_rate_updated")
+            .add_attribute("urub_per_bonus_num", urub_per_bonus_num.to_string())
+            .add_attribute("bonus_den", bonus_den.to_string())
+            .add_attribute("min_convert_ubonus", min_convert_ubonus),
+    ))
+}
+
+fn exec_fund_interest_reserve(deps: DepsMut, info: MessageInfo) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let amount = single_coin(&info, &config.rub_denom)?;
+    let mut remaining = amount;
+
+    let vault_ids: Vec<u64> = VAULTS
+        .keys(deps.storage, None, None, Order::Ascending)
+        .collect::<StdResult<Vec<_>>>()?;
+
+    let mut settled_total = Uint128::zero();
+    let mut bank_msgs: Vec<BankMsg> = Vec::new();
+    let mut payout_events: Vec<Event> = Vec::new();
+    for vid in vault_ids {
+        if remaining.is_zero() {
+            break;
+        }
+        let mut vault = VAULTS.load(deps.storage, vid)?;
+        if !vault.unfunded_interest_urub.is_zero() {
+            let pay = remaining.min(vault.unfunded_interest_urub);
+            vault.unfunded_interest_urub = vault
+                .unfunded_interest_urub
+                .checked_sub(pay)
+                .map_err(|_| ContractError::Overflow {})?;
+            if vault.closed {
+                bank_msgs.push(BankMsg::Send {
+                    to_address: vault.owner.to_string(),
+                    amount: vec![Coin::new(pay, config.rub_denom.clone())],
+                });
+                payout_events.push(
+                    Event::new("interest_payout")
+                        .add_attribute("vault_id", vid.to_string())
+                        .add_attribute("owner", vault.owner.clone())
+                        .add_attribute("amount", pay),
+                );
+            } else {
+                vault.accrued_unpaid = vault
+                    .accrued_unpaid
+                    .checked_add(pay)
+                    .map_err(|_| ContractError::Overflow {})?;
+            }
+            vault.total_interest_earned = vault
+                .total_interest_earned
+                .checked_add(pay)
+                .map_err(|_| ContractError::Overflow {})?;
+            remaining = remaining
+                .checked_sub(pay)
+                .map_err(|_| ContractError::Overflow {})?;
+            settled_total = settled_total
+                .checked_add(pay)
+                .map_err(|_| ContractError::Overflow {})?;
+            VAULTS.save(deps.storage, vid, &vault)?;
+        }
+    }
+
+    config.interest_reserve_urub = config
+        .interest_reserve_urub
+        .checked_add(remaining)
+        .map_err(|_| ContractError::Overflow {})?;
+    CONFIG.save(deps.storage, &config)?;
+
+    Ok(Response::new()
+        .add_messages(bank_msgs)
+        .add_events(payout_events)
+        .add_event(
+            Event::new("interest_reserve_funded")
+                .add_attribute("amount", amount)
+                .add_attribute("settled_unfunded", settled_total)
+                .add_attribute("interest_reserve_urub", config.interest_reserve_urub),
+        ))
+}
+
+fn exec_fund_redemption_reserve(
+    deps: DepsMut,
+    info: MessageInfo,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let amount = single_coin(&info, &config.rub_denom)?;
+    config.bonus_redemption_reserve_urub = config
+        .bonus_redemption_reserve_urub
+        .checked_add(amount)
+        .map_err(|_| ContractError::Overflow {})?;
+    CONFIG.save(deps.storage, &config)?;
+
+    Ok(Response::new().add_event(
+        Event::new("redemption_reserve_funded")
+            .add_attribute("amount", amount)
+            .add_attribute(
+                "bonus_redemption_reserve_urub",
+                config.bonus_redemption_reserve_urub,
+            ),
+    ))
+}
+
+fn exec_fund_bonus_pool(deps: DepsMut, info: MessageInfo) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let amount = single_coin(&info, &config.bonus_denom)?;
+    config.bonus_emission_pool_ubonus = config
+        .bonus_emission_pool_ubonus
+        .checked_add(amount)
+        .map_err(|_| ContractError::Overflow {})?;
+    CONFIG.save(deps.storage, &config)?;
+
+    Ok(Response::new().add_event(
+        Event::new("bonus_pool_funded")
+            .add_attribute("amount", amount)
+            .add_attribute(
+                "bonus_emission_pool_ubonus",
+                config.bonus_emission_pool_ubonus,
+            ),
+    ))
+}
+
+fn exec_record_expense(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    memo: Option<String>,
+) -> Result<Response, ContractError> {
+    let role = require_member(deps.as_ref(), &info.sender)?;
+    let config = CONFIG.load(deps.storage)?;
+    let amount = single_coin(&info, &config.rub_denom)?;
+
+    if role == Role::Child {
+        if let Some(mut policy) = CHILD_POLICIES.may_load(deps.storage, &info.sender)? {
+            if !policy.daily_limit_urub.is_zero() {
+                let today = env.block.time.seconds() / SECONDS_PER_DAY;
+                if policy.last_spend_day != today {
+                    policy.last_spend_day = today;
+                    policy.spent_today_urub = Uint128::zero();
+                }
+                let next_spent = policy
+                    .spent_today_urub
+                    .checked_add(amount)
+                    .map_err(|_| ContractError::Overflow {})?;
+                if next_spent > policy.daily_limit_urub {
+                    return Err(ContractError::SpendLimitExceeded {
+                        limit: policy.daily_limit_urub,
+                        spent: policy.spent_today_urub,
+                        requested: amount,
+                    });
+                }
+                policy.spent_today_urub = next_spent;
+                CHILD_POLICIES.save(deps.storage, &info.sender, &policy)?;
+            }
+        }
+    }
+
+    let burn_msg = BankMsg::Burn {
+        amount: vec![Coin::new(amount, config.rub_denom.clone())],
+    };
+
+    let mut ev = Event::new("expense_recorded")
+        .add_attribute("spender", info.sender)
+        .add_attribute("denom", config.rub_denom)
+        .add_attribute("amount", amount);
+    if let Some(m) = memo {
+        ev = ev.add_attribute("memo", m);
+    }
+
+    Ok(Response::new().add_message(burn_msg).add_event(ev))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_task(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    title: String,
+    description: String,
+    reward_ubonus: Uint128,
+    assignee: Option<String>,
+    due_ts: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    if reward_ubonus.is_zero() {
+        return Err(ContractError::ZeroAmount {});
+    }
+
+    let assignee_addr = match assignee {
+        Some(a) if !a.is_empty() => Some(deps.api.addr_validate(&a)?),
+        _ => None,
+    };
+
+    let mut config = CONFIG.load(deps.storage)?;
+    let task_id = config.next_task_id;
+    config.next_task_id = config.next_task_id.saturating_add(1);
+    CONFIG.save(deps.storage, &config)?;
+
+    let status = if assignee_addr.is_some() {
+        TaskStatus::InProgress
+    } else {
+        TaskStatus::Open
+    };
+    let now = env.block.time.seconds();
+
+    let task = Task {
+        task_id,
+        title: title.clone(),
+        description,
+        reward_ubonus,
+        creator: info.sender,
+        assignee: assignee_addr.clone(),
+        status,
+        due_ts,
+        submission_note: None,
+        reject_reason: None,
+        created_ts: now,
+        updated_ts: now,
+    };
+    TASKS.save(deps.storage, task_id, &task)?;
+
+    let mut ev = Event::new("task_created")
+        .add_attribute("task_id", task_id.to_string())
+        .add_attribute("title", title)
+        .add_attribute("reward_ubonus", reward_ubonus);
+    if let Some(a) = assignee_addr {
+        ev = ev.add_attribute("assignee", a);
+    }
+
+    Ok(Response::new().add_event(ev))
+}
+
+fn exec_claim_task(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    task_id: u64,
+) -> Result<Response, ContractError> {
+    require_child(deps.as_ref(), &info.sender)?;
+    let mut task = TASKS
+        .may_load(deps.storage, task_id)?
+        .ok_or(ContractError::TaskNotFound { task_id })?;
+
+    if task.status != TaskStatus::Open || task.assignee.is_some() {
+        return Err(ContractError::TaskAlreadyClaimed { task_id });
+    }
+
+    task.assignee = Some(info.sender.clone());
+    task.status = TaskStatus::InProgress;
+    task.updated_ts = env.block.time.seconds();
+    TASKS.save(deps.storage, task_id, &task)?;
+
+    Ok(Response::new().add_event(
+        Event::new("task_claimed")
+            .add_attribute("task_id", task_id.to_string())
+            .add_attribute("assignee", info.sender),
+    ))
+}
+
+fn exec_submit_task(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    task_id: u64,
+    note: Option<String>,
+) -> Result<Response, ContractError> {
+    require_child(deps.as_ref(), &info.sender)?;
+    let mut task = TASKS
+        .may_load(deps.storage, task_id)?
+        .ok_or(ContractError::TaskNotFound { task_id })?;
+
+    match task.status {
+        TaskStatus::Open => {
+            if task.assignee.is_some() && task.assignee.as_ref() != Some(&info.sender) {
+                return Err(ContractError::Unauthorized {});
+            }
+            task.assignee = Some(info.sender.clone());
+        }
+        TaskStatus::InProgress => {
+            if task.assignee.as_ref() != Some(&info.sender) {
+                return Err(ContractError::Unauthorized {});
+            }
+        }
+        _ => return Err(ContractError::InvalidTaskState { task_id }),
+    }
+
+    task.status = TaskStatus::Submitted;
+    task.submission_note = note;
+    task.updated_ts = env.block.time.seconds();
+    TASKS.save(deps.storage, task_id, &task)?;
+
+    Ok(Response::new().add_event(
+        Event::new("task_submitted")
+            .add_attribute("task_id", task_id.to_string())
+            .add_attribute("assignee", info.sender),
+    ))
+}
+
+fn exec_approve_task(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    task_id: u64,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let mut task = TASKS
+        .may_load(deps.storage, task_id)?
+        .ok_or(ContractError::TaskNotFound { task_id })?;
+
+    if task.status != TaskStatus::Submitted {
+        return Err(ContractError::InvalidTaskState { task_id });
+    }
+    let assignee = task
+        .assignee
+        .clone()
+        .ok_or(ContractError::InvalidTaskState { task_id })?;
+
+    let mut config = CONFIG.load(deps.storage)?;
+    if config.bonus_emission_pool_ubonus < task.reward_ubonus {
+        return Err(ContractError::InsufficientBonusPool {
+            available: config.bonus_emission_pool_ubonus,
+            required: task.reward_ubonus,
+        });
+    }
+    config.bonus_emission_pool_ubonus = config
+        .bonus_emission_pool_ubonus
+        .checked_sub(task.reward_ubonus)
+        .map_err(|_| ContractError::Overflow {})?;
+    CONFIG.save(deps.storage, &config)?;
+
+    task.status = TaskStatus::Approved;
+    task.updated_ts = env.block.time.seconds();
+    TASKS.save(deps.storage, task_id, &task)?;
+
+    let send_msg = BankMsg::Send {
+        to_address: assignee.to_string(),
+        amount: vec![Coin::new(task.reward_ubonus, config.bonus_denom)],
+    };
+
+    Ok(Response::new().add_message(send_msg).add_event(
+        Event::new("task_approved")
+            .add_attribute("task_id", task_id.to_string())
+            .add_attribute("assignee", assignee)
+            .add_attribute("reward_ubonus", task.reward_ubonus),
+    ))
+}
+
+fn exec_reject_task(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    task_id: u64,
+    reason: Option<String>,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let mut task = TASKS
+        .may_load(deps.storage, task_id)?
+        .ok_or(ContractError::TaskNotFound { task_id })?;
+
+    if task.status != TaskStatus::Submitted {
+        return Err(ContractError::InvalidTaskState { task_id });
+    }
+
+    task.status = TaskStatus::InProgress;
+    task.reject_reason = reason;
+    task.updated_ts = env.block.time.seconds();
+    TASKS.save(deps.storage, task_id, &task)?;
+
+    Ok(Response::new().add_event(
+        Event::new("task_rejected").add_attribute("task_id", task_id.to_string()),
+    ))
+}
+
+fn exec_cancel_task(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    task_id: u64,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let mut task = TASKS
+        .may_load(deps.storage, task_id)?
+        .ok_or(ContractError::TaskNotFound { task_id })?;
+
+    match task.status {
+        TaskStatus::Open | TaskStatus::InProgress | TaskStatus::Submitted => {}
+        _ => return Err(ContractError::InvalidTaskState { task_id }),
+    }
+
+    task.status = TaskStatus::Cancelled;
+    task.updated_ts = env.block.time.seconds();
+    TASKS.save(deps.storage, task_id, &task)?;
+
+    Ok(Response::new().add_event(
+        Event::new("task_cancelled").add_attribute("task_id", task_id.to_string()),
+    ))
+}
+
+fn exec_convert_bonus(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    auto_deposit_vault_id: Option<u64>,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    let _role = require_member(deps.as_ref(), &info.sender)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let bonus_sent = single_coin(&info, &config.bonus_denom)?;
+
+    if bonus_sent < config.min_convert_ubonus {
+        return Err(ContractError::BelowMinConversion {
+            amount: bonus_sent,
+            min_amount: config.min_convert_ubonus,
+        });
+    }
+
+    let b = bonus_sent.u128();
+    let units = b / config.bonus_den;
+    let b_used = units
+        .checked_mul(config.bonus_den)
+        .ok_or(ContractError::Overflow {})?;
+    if b_used == 0 {
+        return Err(ContractError::BelowMinConversion {
+            amount: bonus_sent,
+            min_amount: Uint128::from(config.bonus_den),
+        });
+    }
+    let change = b - b_used;
+    let urub_out_u128 = units
+        .checked_mul(config.urub_per_bonus_num)
+        .ok_or(ContractError::Overflow {})?;
+    let urub_out = Uint128::from(urub_out_u128);
+
+    if config.bonus_redemption_reserve_urub < urub_out {
+        return Err(ContractError::InsufficientRedemptionReserve {
+            available: config.bonus_redemption_reserve_urub,
+            required: urub_out,
+        });
+    }
+    config.bonus_redemption_reserve_urub = config
+        .bonus_redemption_reserve_urub
+        .checked_sub(urub_out)
+        .map_err(|_| ContractError::Overflow {})?;
+
+    let mut resp = Response::new().add_message(BankMsg::Burn {
+        amount: vec![Coin::new(Uint128::from(b_used), config.bonus_denom.clone())],
+    });
+
+    if change > 0 {
+        resp = resp.add_message(BankMsg::Send {
+            to_address: info.sender.to_string(),
+            amount: vec![Coin::new(Uint128::from(change), config.bonus_denom.clone())],
+        });
+    }
+
+    let mut ev = Event::new("bonus_converted")
+        .add_attribute("sender", info.sender.clone())
+        .add_attribute("bonus_burned", Uint128::from(b_used))
+        .add_attribute("bonus_change", Uint128::from(change))
+        .add_attribute("urub_out", urub_out);
+
+    if let Some(vault_id) = auto_deposit_vault_id {
+        require_fresh_block_time(&env, min_block_time)?;
+        let mut vault = VAULTS
+            .may_load(deps.storage, vault_id)?
+            .ok_or(ContractError::VaultNotFound { vault_id })?;
+        if vault.closed {
+            return Err(ContractError::VaultClosed { vault_id });
+        }
+        if vault.owner != info.sender {
+            require_parent(deps.as_ref(), &info.sender)?;
+        }
+        let outcome = checkpoint_accrual(&mut vault, &mut config, env.block.time.seconds())?;
+        vault.principal = vault
+            .principal
+            .checked_add(urub_out)
+            .map_err(|_| ContractError::Overflow {})?;
+        VAULTS.save(deps.storage, vault_id, &vault)?;
+        ev = ev.add_attribute("auto_deposit_vault_id", vault_id.to_string());
+        resp = resp.add_event(
+            Event::new("vault_deposited")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("amount", urub_out)
+                .add_attribute("principal", vault.principal),
+        );
+        if outcome.reserve_depleted {
+            resp = resp.add_event(
+                Event::new("interest_reserve_depleted")
+                    .add_attribute("vault_id", vault_id.to_string())
+                    .add_attribute("unfunded_added", outcome.unfunded_added),
+            );
+        }
+    } else {
+        resp = resp.add_message(BankMsg::Send {
+            to_address: info.sender.to_string(),
+            amount: vec![Coin::new(urub_out, config.rub_denom.clone())],
+        });
+    }
+
+    CONFIG.save(deps.storage, &config)?;
+    Ok(resp.add_event(ev))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_vault(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    owner: Option<String>,
+    title: String,
+    goal_amount: Option<Uint128>,
+    rate_bps: u32,
+    withdrawal_policy: WithdrawalPolicyInput,
+) -> Result<Response, ContractError> {
+    let role = require_member(deps.as_ref(), &info.sender)?;
+    if rate_bps > MAX_RATE_BPS {
+        return Err(ContractError::InvalidRate {
+            rate_bps,
+            max_bps: MAX_RATE_BPS,
+        });
+    }
+
+    let owner_addr = match owner {
+        Some(o) if !o.is_empty() => {
+            let validated = deps.api.addr_validate(&o)?;
+            if validated != info.sender && role != Role::Parent {
+                return Err(ContractError::Unauthorized {});
+            }
+            validated
+        }
+        _ => info.sender.clone(),
+    };
+
+    if role == Role::Child && rate_bps > 0 {
+        return Err(ContractError::Unauthorized {});
+    }
+
+    let mut config = CONFIG.load(deps.storage)?;
+    let vault_id = config.next_vault_id;
+    config.next_vault_id = config.next_vault_id.saturating_add(1);
+    CONFIG.save(deps.storage, &config)?;
+
+    let policy = match withdrawal_policy {
+        WithdrawalPolicyInput::Flexible {} => WithdrawalPolicy::Flexible {},
+        WithdrawalPolicyInput::GoalLocked {
+            target_urub,
+            unlock_ts,
+        } => WithdrawalPolicy::GoalLocked {
+            target_urub,
+            unlock_ts,
+            early_withdrawal_approved: false,
+        },
+    };
+
+    let vault = SavingsVault {
+        vault_id,
+        owner: owner_addr.clone(),
+        title: title.clone(),
+        goal_amount,
+        withdrawal_policy: policy,
+        principal: Uint128::zero(),
+        accrued_unpaid: Uint128::zero(),
+        unfunded_interest_urub: Uint128::zero(),
+        total_interest_earned: Uint128::zero(),
+        rate_bps,
+        last_accrual_ts: env.block.time.seconds(),
+        remainder_num: Uint256::zero(),
+        accrual_seq: 0,
+        closed: false,
+    };
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+
+    Ok(Response::new().add_event(
+        Event::new("vault_created")
+            .add_attribute("vault_id", vault_id.to_string())
+            .add_attribute("owner", owner_addr)
+            .add_attribute("title", title)
+            .add_attribute("rate_bps", rate_bps.to_string()),
+    ))
+}
+
+fn exec_update_vault_rate(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    vault_id: u64,
+    rate_bps: u32,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    require_fresh_block_time(&env, min_block_time)?;
+    if rate_bps > MAX_RATE_BPS {
+        return Err(ContractError::InvalidRate {
+            rate_bps,
+            max_bps: MAX_RATE_BPS,
+        });
+    }
+
+    let mut config = CONFIG.load(deps.storage)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+
+    let outcome = checkpoint_accrual(&mut vault, &mut config, env.block.time.seconds())?;
+    vault.rate_bps = rate_bps;
+
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+    CONFIG.save(deps.storage, &config)?;
+
+    let mut resp = Response::new().add_event(
+        Event::new("vault_rate_updated")
+            .add_attribute("vault_id", vault_id.to_string())
+            .add_attribute("rate_bps", rate_bps.to_string()),
+    );
+    if outcome.reserve_depleted {
+        resp = resp.add_event(
+            Event::new("interest_reserve_depleted")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("unfunded_added", outcome.unfunded_added),
+        );
+    }
+    Ok(resp)
+}
+
+fn exec_approve_early_withdrawal(
+    deps: DepsMut,
+    info: MessageInfo,
+    vault_id: u64,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+
+    if let WithdrawalPolicy::GoalLocked {
+        ref mut early_withdrawal_approved,
+        ..
+    } = vault.withdrawal_policy
+    {
+        *early_withdrawal_approved = true;
+    }
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+
+    Ok(Response::new().add_event(
+        Event::new("early_withdrawal_approved").add_attribute("vault_id", vault_id.to_string()),
+    ))
+}
+
+fn exec_deposit_to_vault(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    vault_id: u64,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_fresh_block_time(&env, min_block_time)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let amount = single_coin(&info, &config.rub_denom)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+    if vault.owner != info.sender {
+        require_parent(deps.as_ref(), &info.sender)?;
+    }
+
+    let outcome = checkpoint_accrual(&mut vault, &mut config, env.block.time.seconds())?;
+    vault.principal = vault
+        .principal
+        .checked_add(amount)
+        .map_err(|_| ContractError::Overflow {})?;
+
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+    CONFIG.save(deps.storage, &config)?;
+
+    let mut resp = Response::new().add_event(
+        Event::new("vault_deposited")
+            .add_attribute("vault_id", vault_id.to_string())
+            .add_attribute("sender", info.sender)
+            .add_attribute("amount", amount)
+            .add_attribute("principal", vault.principal),
+    );
+    if outcome.reserve_depleted {
+        resp = resp.add_event(
+            Event::new("interest_reserve_depleted")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("unfunded_added", outcome.unfunded_added),
+        );
+    }
+    Ok(resp)
+}
+
+fn exec_accrue_vault(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    vault_id: u64,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_member(deps.as_ref(), &info.sender)?;
+    require_fresh_block_time(&env, min_block_time)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+
+    let outcome = checkpoint_accrual(&mut vault, &mut config, env.block.time.seconds())?;
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+    CONFIG.save(deps.storage, &config)?;
+
+    let mut resp = Response::new().add_event(
+        Event::new("vault_accrued")
+            .add_attribute("vault_id", vault_id.to_string())
+            .add_attribute("elapsed_secs", outcome.elapsed_secs.to_string())
+            .add_attribute("paid_interest", outcome.paid_from_reserve)
+            .add_attribute("accrued_unpaid", vault.accrued_unpaid),
+    );
+    if outcome.reserve_depleted {
+        resp = resp.add_event(
+            Event::new("interest_reserve_depleted")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("unfunded_added", outcome.unfunded_added),
+        );
+    }
+    Ok(resp)
+}
+
+fn exec_claim_interest(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    vault_id: u64,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_fresh_block_time(&env, min_block_time)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+    if vault.owner != info.sender {
+        require_parent(deps.as_ref(), &info.sender)?;
+    }
+
+    let outcome = checkpoint_accrual(&mut vault, &mut config, env.block.time.seconds())?;
+    let payout = vault.accrued_unpaid;
+    vault.accrued_unpaid = Uint128::zero();
+
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+    CONFIG.save(deps.storage, &config)?;
+
+    let mut resp = Response::new().add_event(
+        Event::new("interest_payout")
+            .add_attribute("vault_id", vault_id.to_string())
+            .add_attribute("owner", vault.owner.clone())
+            .add_attribute("amount", payout),
+    );
+    if !payout.is_zero() {
+        resp = resp.add_message(BankMsg::Send {
+            to_address: vault.owner.to_string(),
+            amount: vec![Coin::new(payout, config.rub_denom)],
+        });
+    }
+    if outcome.reserve_depleted {
+        resp = resp.add_event(
+            Event::new("interest_reserve_depleted")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("unfunded_added", outcome.unfunded_added),
+        );
+    }
+    Ok(resp)
+}
+
+fn exec_capitalize_interest(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    vault_id: u64,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_fresh_block_time(&env, min_block_time)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+    if vault.owner != info.sender {
+        require_parent(deps.as_ref(), &info.sender)?;
+    }
+
+    let outcome = checkpoint_accrual(&mut vault, &mut config, env.block.time.seconds())?;
+    let capitalized = vault.accrued_unpaid;
+    vault.principal = vault
+        .principal
+        .checked_add(capitalized)
+        .map_err(|_| ContractError::Overflow {})?;
+    vault.accrued_unpaid = Uint128::zero();
+
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+    CONFIG.save(deps.storage, &config)?;
+
+    let mut resp = Response::new().add_event(
+        Event::new("interest_capitalized")
+            .add_attribute("vault_id", vault_id.to_string())
+            .add_attribute("capitalized_urub", capitalized)
+            .add_attribute("principal", vault.principal),
+    );
+    if outcome.reserve_depleted {
+        resp = resp.add_event(
+            Event::new("interest_reserve_depleted")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("unfunded_added", outcome.unfunded_added),
+        );
+    }
+    Ok(resp)
+}
+
+fn check_withdrawal_policy(vault: &SavingsVault, now_ts: u64) -> Result<(), ContractError> {
+    match &vault.withdrawal_policy {
+        WithdrawalPolicy::Flexible {} => Ok(()),
+        WithdrawalPolicy::GoalLocked {
+            target_urub,
+            unlock_ts,
+            early_withdrawal_approved,
+        } => {
+            if *early_withdrawal_approved {
+                return Ok(());
+            }
+            let total = vault
+                .principal
+                .checked_add(vault.accrued_unpaid)
+                .map_err(|_| ContractError::Overflow {})?;
+            if total >= *target_urub || (*unlock_ts > 0 && now_ts >= *unlock_ts) {
+                Ok(())
+            } else {
+                Err(ContractError::WithdrawalLocked {
+                    target_urub: *target_urub,
+                    unlock_ts: *unlock_ts,
+                })
+            }
+        }
+    }
+}
+
+fn exec_withdraw_from_vault(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    vault_id: u64,
+    amount: Uint128,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_fresh_block_time(&env, min_block_time)?;
+    if amount.is_zero() {
+        return Err(ContractError::ZeroAmount {});
+    }
+
+    let mut config = CONFIG.load(deps.storage)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+    if vault.owner != info.sender {
+        require_parent(deps.as_ref(), &info.sender)?;
+    }
+
+    let now = env.block.time.seconds();
+    let outcome = checkpoint_accrual(&mut vault, &mut config, now)?;
+    check_withdrawal_policy(&vault, now)?;
+
+    let available = vault
+        .principal
+        .checked_add(vault.accrued_unpaid)
+        .map_err(|_| ContractError::Overflow {})?;
+    if amount > available {
+        return Err(ContractError::InsufficientVaultBalance {
+            available,
+            requested: amount,
+        });
+    }
+
+    if amount <= vault.accrued_unpaid {
+        vault.accrued_unpaid = vault
+            .accrued_unpaid
+            .checked_sub(amount)
+            .map_err(|_| ContractError::Overflow {})?;
+    } else {
+        let from_principal = amount
+            .checked_sub(vault.accrued_unpaid)
+            .map_err(|_| ContractError::Overflow {})?;
+        vault.accrued_unpaid = Uint128::zero();
+        vault.principal = vault
+            .principal
+            .checked_sub(from_principal)
+            .map_err(|_| ContractError::Overflow {})?;
+    }
+
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+    CONFIG.save(deps.storage, &config)?;
+
+    let mut resp = Response::new()
+        .add_message(BankMsg::Send {
+            to_address: vault.owner.to_string(),
+            amount: vec![Coin::new(amount, config.rub_denom)],
+        })
+        .add_event(
+            Event::new("vault_withdrawn")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("owner", vault.owner)
+                .add_attribute("amount", amount)
+                .add_attribute("principal", vault.principal),
+        );
+    if outcome.reserve_depleted {
+        resp = resp.add_event(
+            Event::new("interest_reserve_depleted")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("unfunded_added", outcome.unfunded_added),
+        );
+    }
+    Ok(resp)
+}
+
+fn exec_close_vault(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    vault_id: u64,
+    min_block_time: Option<u64>,
+) -> Result<Response, ContractError> {
+    require_fresh_block_time(&env, min_block_time)?;
+    let mut config = CONFIG.load(deps.storage)?;
+    let mut vault = VAULTS
+        .may_load(deps.storage, vault_id)?
+        .ok_or(ContractError::VaultNotFound { vault_id })?;
+    if vault.closed {
+        return Err(ContractError::VaultClosed { vault_id });
+    }
+    if vault.owner != info.sender {
+        require_parent(deps.as_ref(), &info.sender)?;
+    }
+
+    let now = env.block.time.seconds();
+    let outcome = checkpoint_accrual(&mut vault, &mut config, now)?;
+    check_withdrawal_policy(&vault, now)?;
+
+    let payout = vault
+        .principal
+        .checked_add(vault.accrued_unpaid)
+        .map_err(|_| ContractError::Overflow {})?;
+    vault.principal = Uint128::zero();
+    vault.accrued_unpaid = Uint128::zero();
+    vault.closed = true;
+
+    VAULTS.save(deps.storage, vault_id, &vault)?;
+    CONFIG.save(deps.storage, &config)?;
+
+    let mut resp = Response::new().add_event(
+        Event::new("vault_closed")
+            .add_attribute("vault_id", vault_id.to_string())
+            .add_attribute("owner", vault.owner.clone())
+            .add_attribute("payout", payout),
+    );
+    if !payout.is_zero() {
+        resp = resp.add_message(BankMsg::Send {
+            to_address: vault.owner.to_string(),
+            amount: vec![Coin::new(payout, config.rub_denom)],
+        });
+    }
+    if outcome.reserve_depleted {
+        resp = resp.add_event(
+            Event::new("interest_reserve_depleted")
+                .add_attribute("vault_id", vault_id.to_string())
+                .add_attribute("unfunded_added", outcome.unfunded_added),
+        );
+    }
+    Ok(resp)
+}
+
+fn exec_touch_clock(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Response, ContractError> {
+    let mut config = CONFIG.load(deps.storage)?;
+    config.clock_pulse_seq = config.clock_pulse_seq.saturating_add(1);
+    CONFIG.save(deps.storage, &config)?;
+
+    Ok(Response::new().add_event(
+        Event::new("clock_touched")
+            .add_attribute("sender", info.sender)
+            .add_attribute("clock_pulse_seq", config.clock_pulse_seq.to_string())
+            .add_attribute("block_time", env.block.time.seconds().to_string()),
+    ))
+}
+
+#[entry_point]
+pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
+    match msg {
+        QueryMsg::Config {} => to_json_binary(&CONFIG.load(deps.storage)?),
+        QueryMsg::MemberRole { address } => {
+            let addr = deps.api.addr_validate(&address)?;
+            let role = ROLES.may_load(deps.storage, &addr)?;
+            to_json_binary(&MemberRoleResponse {
+                address: addr,
+                role,
+            })
+        }
+        QueryMsg::Members {} => {
+            let members: Vec<MemberEntry> = ROLES
+                .range(deps.storage, None, None, Order::Ascending)
+                .map(|r| {
+                    let (address, role) = r?;
+                    Ok(MemberEntry { address, role })
+                })
+                .collect::<StdResult<Vec<_>>>()?;
+            to_json_binary(&MembersResponse { members })
+        }
+        QueryMsg::ChildPolicy { child } => {
+            let addr = deps.api.addr_validate(&child)?;
+            let policy = CHILD_POLICIES
+                .may_load(deps.storage, &addr)?
+                .unwrap_or(ChildSpendPolicy {
+                    daily_limit_urub: Uint128::zero(),
+                    spent_today_urub: Uint128::zero(),
+                    last_spend_day: 0,
+                });
+            to_json_binary(&policy)
+        }
+        QueryMsg::Task { task_id } => to_json_binary(&TASKS.load(deps.storage, task_id)?),
+        QueryMsg::Tasks { status, assignee } => {
+            let filter_assignee = match assignee {
+                Some(a) if !a.is_empty() => Some(deps.api.addr_validate(&a)?),
+                _ => None,
+            };
+            let tasks: Vec<Task> = TASKS
+                .range(deps.storage, None, None, Order::Ascending)
+                .filter_map(|r| match r {
+                    Ok((_id, t)) => {
+                        if let Some(st) = status {
+                            if t.status != st {
+                                return None;
+                            }
+                        }
+                        if let Some(ref a) = filter_assignee {
+                            if t.assignee.as_ref() != Some(a) {
+                                return None;
+                            }
+                        }
+                        Some(Ok(t))
+                    }
+                    Err(e) => Some(Err(e)),
+                })
+                .collect::<StdResult<Vec<_>>>()?;
+            to_json_binary(&TasksResponse { tasks })
+        }
+        QueryMsg::Vault { vault_id } => to_json_binary(&VAULTS.load(deps.storage, vault_id)?),
+        QueryMsg::Vaults { owner } => {
+            let filter_owner = match owner {
+                Some(o) if !o.is_empty() => Some(deps.api.addr_validate(&o)?),
+                _ => None,
+            };
+            let vaults: Vec<SavingsVault> = VAULTS
+                .range(deps.storage, None, None, Order::Ascending)
+                .filter_map(|r| match r {
+                    Ok((_id, v)) => {
+                        if let Some(ref o) = filter_owner {
+                            if &v.owner != o {
+                                return None;
+                            }
+                        }
+                        Some(Ok(v))
+                    }
+                    Err(e) => Some(Err(e)),
+                })
+                .collect::<StdResult<Vec<_>>>()?;
+            to_json_binary(&VaultsResponse { vaults })
+        }
+        QueryMsg::PreviewVault {
+            vault_id,
+            as_of_unix,
+        } => {
+            let vault = VAULTS.load(deps.storage, vault_id)?;
+            let step = compute_accrual(
+                vault.principal,
+                vault.rate_bps,
+                vault.last_accrual_ts,
+                vault.remainder_num,
+                as_of_unix,
+            )
+            .map_err(|e| cosmwasm_std::StdError::generic_err(e.to_string()))?;
+
+            let total_accrued_unpaid = vault.accrued_unpaid + step.delta_interest;
+            let total_with_interest = vault.principal + total_accrued_unpaid;
+
+            to_json_binary(&PreviewVaultResponse {
+                vault_id,
+                as_of_unix,
+                elapsed_secs: step.elapsed_secs,
+                principal: vault.principal,
+                accrued_unpaid_before: vault.accrued_unpaid,
+                pending_interest: step.delta_interest,
+                total_accrued_unpaid,
+                unfunded_interest_urub: vault.unfunded_interest_urub,
+                total_with_interest,
+                new_remainder_num: step.new_remainder_num,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_std::testing::{message_info, mock_dependencies, mock_env};
+    use cosmwasm_std::{from_json, Timestamp};
+
+    fn setup() -> (
+        cosmwasm_std::OwnedDeps<
+            cosmwasm_std::MemoryStorage,
+            cosmwasm_std::testing::MockApi,
+            cosmwasm_std::testing::MockQuerier,
+        >,
+        Addr,
+        Addr,
+        Env,
+    ) {
+        let mut deps = mock_dependencies();
+        let parent = deps.api.addr_make("parent");
+        let child = deps.api.addr_make("child");
+        let mut env = mock_env();
+        env.block.time = Timestamp::from_seconds(1_700_000_000);
+
+        let msg = InstantiateMsg {
+            rub_denom: "urub".to_string(),
+            bonus_denom: "ubonus".to_string(),
+            urub_per_bonus_num: 1_000,
+            bonus_den: 1,
+            min_convert_ubonus: Uint128::new(1),
+            initial_parents: vec![parent.to_string()],
+            initial_children: vec![child.to_string()],
+        };
+        let info = message_info(&parent, &[]);
+        instantiate(deps.as_mut(), env.clone(), info, msg).unwrap();
+        (deps, parent, child, env)
+    }
+
+    #[test]
+    fn path_independence_7_days_downtime_exact_match() {
+        let (mut deps1, parent, child, mut env1) = setup();
+        let (mut deps2, parent2, child2, mut env2) = setup();
+
+        execute(
+            deps1.as_mut(),
+            env1.clone(),
+            message_info(&parent, &[Coin::new(100_000u128, "urub")]),
+            ExecuteMsg::FundInterestReserve {},
+        )
+        .unwrap();
+        execute(
+            deps2.as_mut(),
+            env2.clone(),
+            message_info(&parent2, &[Coin::new(100_000u128, "urub")]),
+            ExecuteMsg::FundInterestReserve {},
+        )
+        .unwrap();
+
+        execute(
+            deps1.as_mut(),
+            env1.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child.to_string()),
+                title: "На велосипед".to_string(),
+                goal_amount: Some(Uint128::new(2_000_000)),
+                rate_bps: 1200,
+                withdrawal_policy: WithdrawalPolicyInput::Flexible {},
+            },
+        )
+        .unwrap();
+        execute(
+            deps2.as_mut(),
+            env2.clone(),
+            message_info(&parent2, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child2.to_string()),
+                title: "На велосипед".to_string(),
+                goal_amount: Some(Uint128::new(2_000_000)),
+                rate_bps: 1200,
+                withdrawal_policy: WithdrawalPolicyInput::Flexible {},
+            },
+        )
+        .unwrap();
+
+        execute(
+            deps1.as_mut(),
+            env1.clone(),
+            message_info(&child, &[Coin::new(1_000_000u128, "urub")]),
+            ExecuteMsg::DepositToVault {
+                vault_id: 1,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+        execute(
+            deps2.as_mut(),
+            env2.clone(),
+            message_info(&child2, &[Coin::new(1_000_000u128, "urub")]),
+            ExecuteMsg::DepositToVault {
+                vault_id: 1,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+
+        let target_ts = env1.block.time.seconds() + 604_800;
+        let preview: PreviewVaultResponse = from_json(
+            query(
+                deps1.as_ref(),
+                env1.clone(),
+                QueryMsg::PreviewVault {
+                    vault_id: 1,
+                    as_of_unix: target_ts,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(preview.pending_interest, Uint128::new(2301));
+        assert_eq!(preview.new_remainder_num, Uint256::from(116_640_000_000u128));
+
+        env1.block.time = Timestamp::from_seconds(target_ts);
+        execute(
+            deps1.as_mut(),
+            env1.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::AccrueVault {
+                vault_id: 1,
+                min_block_time: Some(target_ts - 60),
+            },
+        )
+        .unwrap();
+        let v1: SavingsVault =
+            from_json(query(deps1.as_ref(), env1.clone(), QueryMsg::Vault { vault_id: 1 }).unwrap())
+                .unwrap();
+        assert_eq!(v1.accrued_unpaid, Uint128::new(2301));
+        assert_eq!(v1.remainder_num, Uint256::from(116_640_000_000u128));
+
+        for _ in 0..168 {
+            env2.block.time = Timestamp::from_seconds(env2.block.time.seconds() + 3600);
+            execute(
+                deps2.as_mut(),
+                env2.clone(),
+                message_info(&child2, &[]),
+                ExecuteMsg::AccrueVault {
+                    vault_id: 1,
+                    min_block_time: None,
+                },
+            )
+            .unwrap();
+        }
+        let v2: SavingsVault =
+            from_json(query(deps2.as_ref(), env2.clone(), QueryMsg::Vault { vault_id: 1 }).unwrap())
+                .unwrap();
+
+        assert_eq!(v1.accrued_unpaid, v2.accrued_unpaid);
+        assert_eq!(v1.remainder_num, v2.remainder_num);
+        assert_eq!(v1.total_interest_earned, v2.total_interest_earned);
+    }
+
+    #[test]
+    fn stale_block_time_rejected_and_touch_clock_advances_seq() {
+        let (mut deps, parent, child, env) = setup();
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child.to_string()),
+                title: "Test".to_string(),
+                goal_amount: None,
+                rate_bps: 1200,
+                withdrawal_policy: WithdrawalPolicyInput::Flexible {},
+            },
+        )
+        .unwrap();
+
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::AccrueVault {
+                vault_id: 1,
+                min_block_time: Some(env.block.time.seconds() + 120),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ContractError::StaleBlockTime {
+                block_time: env.block.time.seconds(),
+                min_block_time: env.block.time.seconds() + 120,
+            }
+        );
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::TouchClock {},
+        )
+        .unwrap();
+        let cfg: Config =
+            from_json(query(deps.as_ref(), env, QueryMsg::Config {}).unwrap()).unwrap();
+        assert_eq!(cfg.clock_pulse_seq, 1);
+    }
+
+    #[test]
+    fn task_lifecycle_prevents_double_approve_and_child_unauthorized() {
+        let (mut deps, parent, child, env) = setup();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(100u128, "ubonus")]),
+            ExecuteMsg::FundBonusPool {},
+        )
+        .unwrap();
+
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Hack".to_string(),
+                description: "".to_string(),
+                reward_ubonus: Uint128::new(50),
+                assignee: None,
+                due_ts: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, ContractError::Unauthorized {});
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Прочитать книгу".to_string(),
+                description: "3 главы".to_string(),
+                reward_ubonus: Uint128::new(50),
+                assignee: None,
+                due_ts: None,
+            },
+        )
+        .unwrap();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::ClaimTask { task_id: 1 },
+        )
+        .unwrap();
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::SubmitTask {
+                task_id: 1,
+                note: Some("Готово".to_string()),
+            },
+        )
+        .unwrap();
+
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::ApproveTask { task_id: 1 },
+        )
+        .unwrap_err();
+        assert_eq!(err, ContractError::Unauthorized {});
+
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::ApproveTask { task_id: 1 },
+        )
+        .unwrap();
+        assert_eq!(res.messages.len(), 1);
+
+        let err2 = execute(
+            deps.as_mut(),
+            env,
+            message_info(&parent, &[]),
+            ExecuteMsg::ApproveTask { task_id: 1 },
+        )
+        .unwrap_err();
+        assert_eq!(err2, ContractError::InvalidTaskState { task_id: 1 });
+    }
+
+    #[test]
+    fn bonus_conversion_with_fractional_change_and_auto_deposit() {
+        let (mut deps, parent, child, env) = setup();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::SetConversionRate {
+                urub_per_bonus_num: 2500,
+                bonus_den: 3,
+                min_convert_ubonus: Uint128::new(3),
+            },
+        )
+        .unwrap();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(100_000u128, "urub")]),
+            ExecuteMsg::FundRedemptionReserve {},
+        )
+        .unwrap();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child.to_string()),
+                title: "Копилка".to_string(),
+                goal_amount: None,
+                rate_bps: 1000,
+                withdrawal_policy: WithdrawalPolicyInput::Flexible {},
+            },
+        )
+        .unwrap();
+
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[Coin::new(10u128, "ubonus")]),
+            ExecuteMsg::ConvertBonus {
+                auto_deposit_vault_id: Some(1),
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(res.messages.len(), 2);
+
+        let v: SavingsVault =
+            from_json(query(deps.as_ref(), env, QueryMsg::Vault { vault_id: 1 }).unwrap()).unwrap();
+        assert_eq!(v.principal, Uint128::new(7500));
+    }
+
+    #[test]
+    fn child_daily_spend_limit_and_goal_locked_vault() {
+        let (mut deps, parent, child, env) = setup();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::SetChildSpendPolicy {
+                child: child.to_string(),
+                daily_limit_urub: Uint128::new(5000),
+            },
+        )
+        .unwrap();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[Coin::new(3000u128, "urub")]),
+            ExecuteMsg::RecordExpense {
+                memo: Some("Мороженое".to_string()),
+            },
+        )
+        .unwrap();
+
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[Coin::new(3000u128, "urub")]),
+            ExecuteMsg::RecordExpense { memo: None },
+        )
+        .unwrap_err();
+        assert!(matches!(err, ContractError::SpendLimitExceeded { .. }));
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child.to_string()),
+                title: "Велосипед".to_string(),
+                goal_amount: Some(Uint128::new(100_000)),
+                rate_bps: 1200,
+                withdrawal_policy: WithdrawalPolicyInput::GoalLocked {
+                    target_urub: Uint128::new(100_000),
+                    unlock_ts: env.block.time.seconds() + 86_400 * 30,
+                },
+            },
+        )
+        .unwrap();
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[Coin::new(10_000u128, "urub")]),
+            ExecuteMsg::DepositToVault {
+                vault_id: 1,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+        let err_lock = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::WithdrawFromVault {
+                vault_id: 1,
+                amount: Uint128::new(5_000),
+                min_block_time: None,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err_lock, ContractError::WithdrawalLocked { .. }));
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::ApproveEarlyWithdrawal { vault_id: 1 },
+        )
+        .unwrap();
+        execute(
+            deps.as_mut(),
+            env,
+            message_info(&child, &[]),
+            ExecuteMsg::WithdrawFromVault {
+                vault_id: 1,
+                amount: Uint128::new(5_000),
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_closed_vault_unfunded_interest_paid_directly_to_owner() {
+        let (mut deps, parent, child, mut env) = setup();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child.to_string()),
+                title: "Закрытая с долгом".to_string(),
+                goal_amount: None,
+                rate_bps: 1200,
+                withdrawal_policy: WithdrawalPolicyInput::Flexible {},
+            },
+        )
+        .unwrap();
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[Coin::new(1_000_000u128, "urub")]),
+            ExecuteMsg::DepositToVault {
+                vault_id: 1,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+
+        // Advance 7 days with 0 interest reserve -> 2301 urub goes to unfunded_interest_urub.
+        env.block.time = env.block.time.plus_seconds(7 * 86_400);
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::CloseVault {
+                vault_id: 1,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+
+        let closed_v: SavingsVault =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Vault { vault_id: 1 }).unwrap())
+                .unwrap();
+        assert!(closed_v.closed);
+        assert_eq!(closed_v.unfunded_interest_urub, Uint128::new(2301));
+        assert_eq!(closed_v.accrued_unpaid, Uint128::zero());
+
+        // Funding the interest reserve must pay the closed vault's debt directly to owner.
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(5_000u128, "urub")]),
+            ExecuteMsg::FundInterestReserve {},
+        )
+        .unwrap();
+        assert_eq!(res.messages.len(), 1);
+        assert_eq!(
+            res.messages[0].msg,
+            cosmwasm_std::CosmosMsg::Bank(BankMsg::Send {
+                to_address: child.to_string(),
+                amount: vec![Coin::new(2301u128, "urub")],
+            })
+        );
+
+        let settled_v: SavingsVault =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Vault { vault_id: 1 }).unwrap())
+                .unwrap();
+        assert_eq!(settled_v.unfunded_interest_urub, Uint128::zero());
+        assert_eq!(settled_v.accrued_unpaid, Uint128::zero());
+
+        let cfg: Config =
+            from_json(query(deps.as_ref(), env, QueryMsg::Config {}).unwrap()).unwrap();
+        assert_eq!(cfg.interest_reserve_urub, Uint128::new(2699));
+    }
+}

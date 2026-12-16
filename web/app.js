@@ -1,0 +1,1971 @@
+'use strict';
+
+(() => {
+  const state = {
+    authStatus: null,
+    authTab: 'login',
+    kidSubmode: 'pin',
+    selectedKidLoginId: null,
+    pinInput: '',
+    authError: '',
+    inviteMethod: 'password',
+
+    dashboard: null,
+    screen: 'dashboard',
+    txSearch: '',
+    txFilterKind: 'all',
+    editingCommentKey: null,
+    editingCatKey: null,
+
+    reportPeriod: 'month',
+    reportSlice: 'family',
+    reportMemberId: '',
+    reportData: null,
+
+    selectedKidId: '',
+    selectedVaultId: null,
+    busyText: '',
+  };
+
+  const SCREEN_META = {
+    dashboard: ['Семейные балансы и обзор', 'Общий бюджет семьи, счета родителей и детей, быстрые операции'],
+    treasury: ['Центробанк • Эмиссия', 'Выпуск семейного рубля (urub), распределение и резервы family-core'],
+    family: ['Управление семьёй', 'Участники, привязанные кошельки FirmaChain, инвайт-коды и детские PIN'],
+    transactions: ['Лента транзакций', 'Индексированные операции чейна и редактируемые категории/комментарии в SQLite WAL'],
+    reports: ['Отчёты и траты', 'Аналитика за неделю, месяц и год с автоматическим исключением внутренних переводов'],
+    kids: ['Детский кабинет', 'Задания, начисление бонусов ubonus и конвертация в рубли или копилку'],
+    piggy: ['Копилка с %', 'Календарные проценты Actual/365 Fixed, устойчивые к простоям узла Raspberry Pi'],
+  };
+
+  function parseRubToUrub(raw) {
+    const s = String(raw || '').trim().replace(/\s+/g, '').replace(',', '.');
+    if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+    const parts = s.split('.');
+    const rub = BigInt(parts[0]);
+    const kop = parts[1] ? BigInt(parts[1].padEnd(2, '0')) : 0n;
+    const total = rub * 100n + kop;
+    if (total > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    return Number(total);
+  }
+
+  function formatUrub(urub) {
+    const n = Number(urub || 0);
+    const neg = n < 0;
+    const abs = Math.abs(Math.trunc(n));
+    const rub = Math.floor(abs / 100);
+    const kop = abs % 100;
+    const rubStr = rub.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return `${neg ? '−' : ''}${rubStr}.${String(kop).padStart(2, '0')} ₽`;
+  }
+
+  function formatUbonus(v) {
+    const n = Math.trunc(Number(v || 0));
+    return `${n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ★`;
+  }
+
+  function shortAddr(addr) {
+    if (!addr || addr.length < 18) return addr || '—';
+    return `${addr.slice(0, 11)}…${addr.slice(-6)}`;
+  }
+
+  function formatDateTime(tsSec) {
+    if (!tsSec) return '—';
+    const d = new Date(Number(tsSec) * 1000);
+    return d.toLocaleString('ru-RU', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function roleLabel(role) {
+    if (role === 'admin') return 'Центробанк';
+    if (role === 'parent') return 'Родитель';
+    return 'Ребёнок';
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  async function api(path, opts = {}) {
+    const init = {
+      method: opts.method || 'GET',
+      headers: { Accept: 'application/json', ...(opts.headers || {}) },
+      credentials: 'same-origin',
+    };
+    if (opts.body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
+    }
+    const resp = await fetch(path, init);
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch (_) {
+      data = null;
+    }
+    if (!resp.ok) {
+      const err = new Error((data && (data.error || data.message)) || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function showToast(msg, kind = 'info') {
+    const box = document.getElementById('toast-container');
+    if (!box) return;
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(() => el.remove(), 4200);
+  }
+
+  async function copyText(text, label = 'Адрес скопирован') {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(label);
+    } catch (_) {
+      showToast(`${label}: ${text}`);
+    }
+  }
+
+  function openModal(html) {
+    const bd = document.getElementById('modal-backdrop');
+    const body = document.getElementById('modal-body');
+    body.innerHTML = html;
+    bd.hidden = false;
+  }
+
+  function closeModal() {
+    document.getElementById('modal-backdrop').hidden = true;
+    document.getElementById('modal-body').innerHTML = '';
+  }
+
+  async function initApp() {
+    bindGlobalEvents();
+    await loadAuthAndRoute();
+  }
+
+  async function loadAuthAndRoute() {
+    try {
+      state.authStatus = await api('/api/v1/auth/status');
+    } catch (err) {
+      state.authError = `Не удалось подключиться к family-api: ${err.message}`;
+      renderAuth();
+      return;
+    }
+
+    if (!state.authStatus.initialized) {
+      state.authTab = 'setup';
+      showAuthShell();
+      return;
+    }
+
+    if (!state.authStatus.user) {
+      if (state.authTab === 'setup') state.authTab = 'login';
+      if (!state.selectedKidLoginId && state.authStatus.kids && state.authStatus.kids.length > 0) {
+        state.selectedKidLoginId = state.authStatus.kids[0].id;
+      }
+      showAuthShell();
+      return;
+    }
+
+    const hash = (window.location.hash || '').replace(/^#/, '');
+    if (SCREEN_META[hash]) state.screen = hash;
+    else state.screen = 'dashboard';
+
+    await refreshDashboard();
+    showAppShell();
+  }
+
+  async function refreshDashboard() {
+    state.dashboard = await api('/api/v1/dashboard');
+    const d = state.dashboard;
+    const kids = (d.members || []).filter((m) => m.role === 'child');
+    if (!state.selectedKidId && kids.length > 0) state.selectedKidId = kids[0].id;
+    if (!state.selectedVaultId && d.vaults && d.vaults.length > 0) state.selectedVaultId = d.vaults[0].vault_id;
+    if (!state.reportMemberId && d.members && d.members.length > 0) {
+      const other = d.members.find((m) => m.id !== d.user.id) || d.members[0];
+      state.reportMemberId = other.id;
+    }
+    if (state.screen === 'reports') {
+      await loadReport();
+    }
+  }
+
+  async function loadReport() {
+    const params = new URLSearchParams({
+      period: state.reportPeriod,
+      slice: state.reportSlice,
+    });
+    if (state.reportSlice === 'relative' && state.reportMemberId) {
+      params.set('member_id', state.reportMemberId);
+    }
+    state.reportData = await api(`/api/v1/reports?${params.toString()}`);
+  }
+
+  function showAuthShell() {
+    document.getElementById('app-shell').hidden = true;
+    document.getElementById('auth-shell').hidden = false;
+    window.location.hash = '#auth';
+    renderAuth();
+  }
+
+  function showAppShell() {
+    document.getElementById('auth-shell').hidden = true;
+    document.getElementById('app-shell').hidden = false;
+    renderChrome();
+    renderScreen();
+  }
+
+  function renderAuth() {
+    const root = document.getElementById('auth-shell');
+    const st = state.authStatus || { initialized: false, google_enabled: false, bank_name: 'Семейный банк', kids: [] };
+    const kids = st.kids || [];
+
+    const googleBlock = st.google_enabled
+      ? `<button type="button" class="google-btn" data-action="google-start" data-testid="auth-google-btn">
+           <span>G</span><span>Войти через Google</span>
+         </button>
+         <div class="lan-notice online">Google OAuth2 активен (Authorization Code + state)</div>`
+      : `<button type="button" class="google-btn lan-offline" disabled data-testid="auth-google-btn">
+           <span>G</span><span>Google OAuth недоступен в автономном LAN</span>
+         </button>
+         <div class="lan-notice" data-testid="auth-google-lan-notice">
+           Сервер работает автономно в домашней сети без ключей Google OAuth (<code>google_enabled: false</code>). Используйте локальный логин/пароль или быстрый детский PIN.
+         </div>`;
+
+    let tabBody = '';
+    if (state.authTab === 'setup') {
+      tabBody = `
+        <h2 style="margin:0 0 6px;">Первичная настройка «Центробанка»</h2>
+        <p style="margin:0 0 16px;color:var(--text-muted);font-size:13px;">
+          Первый зарегистрированный пользователь становится Родителем-администратором с автоматически созданным кошельком FirmaChain (<span class="mono">firma1...</span>).
+        </p>
+        <form id="form-setup">
+          <div class="form-field">
+            <label>Название семейного банка</label>
+            <input class="form-input" name="bank_name" value="${esc(st.bank_name || 'Семейный банк')}" required />
+          </div>
+          <div class="form-field">
+            <label>Ваше имя (Родитель-администратор)</label>
+            <input class="form-input" name="display_name" placeholder="Алексей" data-testid="auth-setup-name" required />
+          </div>
+          <div class="form-field">
+            <label>Логин</label>
+            <input class="form-input" name="login" placeholder="admin" data-testid="auth-setup-login" required />
+          </div>
+          <div class="form-field">
+            <label>Пароль (минимум 6 символов)</label>
+            <input class="form-input" type="password" name="password" minlength="6" data-testid="auth-setup-password" required />
+          </div>
+          <div class="form-field">
+            <label>Стартовая эмиссия в казну, ₽ (необязательно)</label>
+            <input class="form-input num" name="initial_mint" placeholder="100000" value="100000" data-testid="auth-setup-mint" />
+          </div>
+          <button type="submit" class="btn btn-amber" style="width:100%;" data-testid="auth-setup-submit">Создать «Центробанк» и кошелёк</button>
+        </form>
+        <div class="auth-divider">или через Google</div>
+        ${googleBlock}
+      `;
+    } else if (state.authTab === 'login') {
+      tabBody = `
+        <h2 style="margin:0 0 6px;">Вход взрослого</h2>
+        <p style="margin:0 0 16px;color:var(--text-muted);font-size:13px;">
+          Войдите по локальному паролю в LAN или через привязанный аккаунт Google.
+        </p>
+        <form id="form-login">
+          <div class="form-field">
+            <label>Логин</label>
+            <input class="form-input" name="login" placeholder="admin" data-testid="auth-login-input" required />
+          </div>
+          <div class="form-field">
+            <label>Пароль</label>
+            <input class="form-input" type="password" name="password" data-testid="auth-password-input" required />
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;" data-testid="auth-login-submit">Войти</button>
+        </form>
+        <div class="auth-divider">или</div>
+        ${googleBlock}
+      `;
+    } else if (state.authTab === 'kid') {
+      const subSwitch = `
+        <div class="segmented" style="margin-bottom:14px;" data-testid="kid-submode-switcher">
+          <button type="button" class="seg-btn ${state.kidSubmode === 'pin' ? 'active' : ''}" data-action="kid-submode" data-submode="pin">Вход по PIN</button>
+          <button type="button" class="seg-btn ${state.kidSubmode === 'activate' ? 'active' : ''}" data-action="kid-submode" data-submode="activate" data-testid="kid-activate-invite-toggle">Активация кода</button>
+        </div>
+      `;
+      if (state.kidSubmode === 'pin') {
+        const kidCards = kids.length
+          ? `<div class="kid-profiles-grid">
+              ${kids
+                .map(
+                  (k) => `
+                <button type="button" class="kid-profile-btn ${state.selectedKidLoginId === k.id ? 'active' : ''}"
+                  data-action="select-kid-login" data-kid-id="${esc(k.id)}" data-testid="kid-profile-${esc(k.id)}">
+                  <span class="avatar-sm" style="background:${esc(k.accent_color || '#059669')};">${esc(k.avatar_key || 'Р')}</span>
+                  <strong>${esc(k.display_name)}</strong>
+                </button>`
+                )
+                .join('')}
+             </div>`
+          : `<div class="auth-alert info">Детские профили ещё не добавлены. Попросите родителя создать профиль или выдать детский инвайт-код.</div>`;
+
+        tabBody = `
+          <h2 style="margin:0 0 6px;">Быстрый вход ребёнка</h2>
+          ${subSwitch}
+          ${kidCards}
+          <form id="form-kid-pin" style="margin-top:12px;">
+            <div class="form-field">
+              <label>PIN (4–6 цифр)</label>
+              <input class="form-input num" type="password" inputmode="numeric" maxlength="6" name="pin" value="${esc(state.pinInput)}" data-testid="auth-pin-input" placeholder="••••" required />
+            </div>
+            <div class="pin-keypad">
+              ${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫']
+                .map((k) => `<button type="button" class="pin-key" data-action="pin-key" data-key="${k}">${k}</button>`)
+                .join('')}
+            </div>
+            <button type="submit" class="btn btn-emerald" style="width:100%;margin-top:12px;" data-testid="auth-pin-submit" ${kids.length ? '' : 'disabled'}>Войти в детский кабинет</button>
+          </form>
+        `;
+      } else {
+        tabBody = `
+          <h2 style="margin:0 0 6px;">Активация детского кода</h2>
+          ${subSwitch}
+          <form id="form-kid-invite">
+            <div class="form-field">
+              <label>Одноразовый код от родителей</label>
+              <input class="form-input mono" name="code" placeholder="FB-XXXX-XXXX" data-testid="auth-invite-code" required />
+            </div>
+            <div class="form-field">
+              <label>Имя ребёнка</label>
+              <input class="form-input" name="display_name" placeholder="Дима" data-testid="auth-invite-name" required />
+            </div>
+            <div class="form-field">
+              <label>Придумайте PIN (4–6 цифр)</label>
+              <input class="form-input num" type="password" inputmode="numeric" maxlength="6" name="pin" data-testid="auth-pin-input" required />
+            </div>
+            <button type="submit" class="btn btn-emerald" style="width:100%;" data-testid="auth-invite-submit">Активировать и создать кошелёк</button>
+          </form>
+        `;
+      }
+    } else if (state.authTab === 'invite') {
+      tabBody = `
+        <h2 style="margin:0 0 6px;">Регистрация по инвайт-коду</h2>
+        <p style="margin:0 0 14px;color:var(--text-muted);font-size:13px;">
+          Введите одноразовый код от Родителю-администратора — система автоматически создаст ваш кошелёк <span class="mono">firma1...</span>.
+        </p>
+        <div class="segmented" style="margin-bottom:14px;">
+          <button type="button" class="seg-btn ${state.inviteMethod === 'password' ? 'active' : ''}" data-action="invite-method" data-method="password" data-testid="auth-invite-method-password">Локальный пароль / PIN</button>
+          <button type="button" class="seg-btn ${state.inviteMethod === 'google' ? 'active' : ''}" data-action="invite-method" data-method="google" data-testid="auth-invite-method-google">Привязать Google</button>
+        </div>
+        <form id="form-invite">
+          <div class="form-field">
+            <label>Инвайт-код</label>
+            <input class="form-input mono" name="code" placeholder="FB-XXXX-XXXX" data-testid="auth-invite-code" required />
+          </div>
+          ${
+            state.inviteMethod === 'password'
+              ? `
+                <div class="form-field">
+                  <label>Имя</label>
+                  <input class="form-input" name="display_name" placeholder="Мария" data-testid="auth-invite-name" required />
+                </div>
+                <div class="form-field">
+                  <label>Родство</label>
+                  <input class="form-input" name="relation" placeholder="Мама / Сын" />
+                </div>
+                <div class="form-field">
+                  <label>Логин (для взрослого)</label>
+                  <input class="form-input" name="login" placeholder="maria" data-testid="auth-invite-login" />
+                </div>
+                <div class="form-field">
+                  <label>Пароль (для взрослого, от 6 симв.)</label>
+                  <input class="form-input" type="password" name="password" />
+                </div>
+                <div class="form-field">
+                  <label>Или PIN (для ребёнка, 4–6 цифр)</label>
+                  <input class="form-input num" type="password" inputmode="numeric" maxlength="6" name="pin" />
+                </div>
+                <button type="submit" class="btn btn-primary" style="width:100%;" data-testid="auth-invite-submit">Зарегистрироваться</button>
+              `
+              : `
+                <button type="button" class="google-btn ${st.google_enabled ? '' : 'lan-offline'}" data-action="google-invite" ${st.google_enabled ? '' : 'disabled'}>
+                  <span>G</span><span>Продолжить с Google по инвайт-коду</span>
+                </button>
+                ${!st.google_enabled ? '<div class="lan-notice" data-testid="auth-google-lan-notice">Google OAuth отключён в LAN. Выберите локальный пароль/PIN.</div>' : ''}
+              `
+          }
+        </form>
+      `;
+    }
+
+    root.innerHTML = `
+      <div class="auth-layout">
+        <div class="auth-info-panel">
+          <div class="brand-box" style="margin-bottom:20px;">
+            <div class="brand-logo">СБ</div>
+            <div>
+              <div class="brand-title">${esc(st.bank_name || 'Семейный банк')}</div>
+              <div class="brand-subtitle">Домашний процессинг • FirmaChain</div>
+            </div>
+          </div>
+          <h1 style="margin:0 0 12px;font-size:26px;line-height:1.25;">Финансовый реестр семьи на Raspberry Pi 4B</h1>
+          <p style="color:#cbd5e1;font-size:14px;line-height:1.5;margin:0 0 20px;">
+            Все счета, эмиссия, детские бонусы и копилки с календарными процентами хранятся в локальном блокчейне FirmaChain, а категории и отчёты — в SQLite WAL.
+          </p>
+          <div class="auth-feature-list">
+            <div class="auth-feature-item"><span class="auth-feature-dot"></span><span>Автоматические кошельки <span class="mono">firma1...</span> с шифрованием AES-256-GCM</span></div>
+            <div class="auth-feature-item"><span class="auth-feature-dot"></span><span>Работает в локальной сети без интернета и внешних CDN</span></div>
+            <div class="auth-feature-item"><span class="auth-feature-dot"></span><span>Календарные проценты копилки Actual/365 Fixed, устойчивые к простоям</span></div>
+          </div>
+        </div>
+        <div class="auth-card">
+          <div class="auth-tabs" data-testid="auth-tabs">
+            ${
+              !st.initialized
+                ? `<button type="button" class="auth-tab-btn active" data-action="auth-tab" data-tab="setup" data-testid="auth-tab-setup">Первичная настройка</button>`
+                : `
+                  <button type="button" class="auth-tab-btn ${state.authTab === 'login' ? 'active' : ''}" data-action="auth-tab" data-tab="login" data-testid="auth-tab-login">Вход</button>
+                  <button type="button" class="auth-tab-btn ${state.authTab === 'kid' ? 'active' : ''}" data-action="auth-tab" data-tab="kid" data-testid="auth-tab-kid">Детский PIN</button>
+                  <button type="button" class="auth-tab-btn ${state.authTab === 'invite' ? 'active' : ''}" data-action="auth-tab" data-tab="invite" data-testid="auth-tab-invite">Инвайт-код</button>
+                `
+            }
+          </div>
+          ${state.authError ? `<div class="auth-alert error" data-testid="auth-error-box">${esc(state.authError)}</div>` : ''}
+          ${tabBody}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderChrome() {
+    const d = state.dashboard;
+    if (!d) return;
+    const u = d.user;
+
+    document.getElementById('sidebar-bank-title').textContent = d.bank_name || 'Семейный банк';
+    document.getElementById('nav-item-treasury').hidden = u.role !== 'admin';
+    document.getElementById('nav-family-badge').textContent = String((d.members || []).length);
+    const openTasks = (d.tasks || []).filter((t) => t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted').length;
+    document.getElementById('nav-kids-badge').textContent = String(openTasks);
+
+    document.querySelectorAll('.nav-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.screen === state.screen);
+    });
+
+    const [title, sub] = SCREEN_META[state.screen] || SCREEN_META.dashboard;
+    document.getElementById('page-title').textContent = title;
+    document.getElementById('page-subtitle').textContent = sub;
+
+    const av = document.getElementById('active-avatar');
+    av.textContent = u.avatar_key || 'СБ';
+    av.style.background = u.accent_color || '#2563eb';
+    document.getElementById('session-user-name').textContent = u.display_name;
+    const roleEl = document.getElementById('session-user-role');
+    roleEl.textContent = roleLabel(u.role);
+    roleEl.className = `session-role-tag ${u.role}`;
+    document.getElementById('session-wallet-addr').textContent = shortAddr(u.wallet_addr);
+
+    if (d.node) {
+      document.getElementById('node-block-height').textContent = `#${d.node.latest_block_height || 0}`;
+      const dt = d.node.latest_block_time ? new Date(d.node.latest_block_time) : null;
+      document.getElementById('node-clock-label').textContent = dt
+        ? dt.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short', year: 'numeric' })
+        : '—';
+    }
+  }
+
+  function renderScreen() {
+    const root = document.getElementById('screen-container');
+    if (!state.dashboard) {
+      root.innerHTML = '<div class="card">Загрузка данных узла…</div>';
+      return;
+    }
+    switch (state.screen) {
+      case 'dashboard':
+        root.innerHTML = renderDashboard();
+        break;
+      case 'treasury':
+        root.innerHTML = renderTreasury();
+        break;
+      case 'family':
+        root.innerHTML = renderFamily();
+        break;
+      case 'transactions':
+        root.innerHTML = renderTransactions();
+        break;
+      case 'reports':
+        root.innerHTML = renderReports();
+        break;
+      case 'kids':
+        root.innerHTML = renderKids();
+        break;
+      case 'piggy':
+        root.innerHTML = renderPiggy();
+        break;
+      default:
+        root.innerHTML = renderDashboard();
+    }
+  }
+
+  function findMemberByAddr(addr) {
+    return (state.dashboard?.members || []).find((m) => m.wallet_addr === addr);
+  }
+
+  function renderDashboard() {
+    const d = state.dashboard;
+    const u = d.user;
+    const members = d.members || [];
+    const vaults = d.vaults || [];
+    const txs = (d.transactions || []).slice(0, 6);
+    const cfg = d.contract_config || {};
+    const me = members.find((m) => m.id === u.id) || { rub_balance_urub: 0, bonus_balance_ubonus: 0 };
+
+    const vaultsTotal = vaults.reduce((acc, v) => acc + Number(v.preview ? v.preview.total_with_interest : v.principal || 0), 0);
+
+    const cbPanel =
+      u.role === 'admin'
+        ? `
+      <div class="card cb-strip-card" data-testid="dashboard-treasury-panel" style="margin-bottom:20px;">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <div class="card-title">Центробанк • Управление денежной массой</div>
+            <div class="card-subtitle">Эмиссия urub (x/token), распределение семье и пополнение резервов family-core</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-amber btn-sm" data-action="go-screen" data-screen="treasury" data-testid="btn-open-mint">Выпустить ₽</button>
+            <button type="button" class="btn btn-outline btn-sm" data-action="go-screen" data-screen="treasury" data-testid="btn-open-distribute">Распределить семье</button>
+          </div>
+        </div>
+        <div class="kpi-grid kpi-grid-3">
+          <div class="kpi-card"><div class="kpi-label">Денежная масса (urub)</div><div class="kpi-value num">${formatUrub(d.total_supply_urub)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Резерв % вкладов</div><div class="kpi-value num">${formatUrub(cfg.interest_reserve_urub)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Пул бонусов / Выкуп</div><div class="kpi-value num">${formatUbonus(cfg.bonus_emission_pool_ubonus)} • ${formatUrub(cfg.bonus_redemption_reserve_urub)}</div></div>
+        </div>
+      </div>`
+        : '';
+
+    return `
+      <div class="role-banner ${u.role === 'admin' ? 'admin-mode' : u.role === 'child' ? 'child-mode' : ''}">
+        <span class="role-banner-badge">${roleLabel(u.role)}</span>
+        <span>Активный кошелёк: <strong class="mono">${esc(shortAddr(u.wallet_addr))}</strong> • Ваш баланс: <strong class="num">${formatUrub(me.rub_balance_urub)}</strong>${u.role === 'child' ? ` • Бонусы: <strong class="num">${formatUbonus(me.bonus_balance_ubonus)}</strong>` : ''}</span>
+      </div>
+
+      ${cbPanel}
+
+      <div class="hero-grid">
+        <div class="hero-balance-card">
+          <div class="hero-label">
+            <span>Сводный капитал семьи (on-chain)</span>
+            <span class="hero-chip">FirmaChain</span>
+          </div>
+          <div class="hero-total num" data-testid="family-grand-total">${formatUrub(Number(d.grand_total_urub || 0) + vaultsTotal)}</div>
+          <div class="hero-metrics">
+            <div><div class="hero-metric-label">На счетах семьи</div><div class="hero-metric-val num">${formatUrub(d.grand_total_urub)}</div></div>
+            <div><div class="hero-metric-label">В копилках с %</div><div class="hero-metric-val num">${formatUrub(vaultsTotal)}</div></div>
+            <div><div class="hero-metric-label">Участников</div><div class="hero-metric-val num">${members.length}</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">Быстрые операции</div></div>
+          <div class="quick-actions-grid">
+            <button type="button" class="qa-btn" data-action="open-transfer" data-testid="qa-transfer">
+              <div class="qa-icon" style="background:#dbeafe;color:#1d4ed8;">⇄</div>
+              <div class="qa-title">Перевод в семье</div>
+              <div class="qa-desc">x/bank.MsgSend</div>
+            </button>
+            <button type="button" class="qa-btn" data-action="open-expense" data-testid="qa-expense">
+              <div class="qa-icon" style="background:#ffe4e6;color:#be123c;">−₽</div>
+              <div class="qa-title">Записать трату</div>
+              <div class="qa-desc">Внешний расход</div>
+            </button>
+            <button type="button" class="qa-btn" data-action="go-screen" data-screen="kids">
+              <div class="qa-icon" style="background:#fef3c7;color:#b45309;">★</div>
+              <div class="qa-title">Задания и бонусы</div>
+              <div class="qa-desc">Детский кабинет</div>
+            </button>
+            <button type="button" class="qa-btn" data-action="go-screen" data-screen="piggy">
+              <div class="qa-icon" style="background:#d1fae5;color:#047857;">%</div>
+              <div class="qa-title">Копилки с %</div>
+              <div class="qa-desc">Actual/365 Fixed</div>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Счета членов семьи</div>
+            <div class="card-subtitle">Актуальные балансы urub и ubonus напрямую из узла FirmaChain</div>
+          </div>
+        </div>
+        <div class="members-grid">
+          ${members
+            .map(
+              (m) => `
+            <div class="member-card ${m.id === u.id ? 'active-profile' : ''}" data-testid="member-card-${esc(m.id)}">
+              <div class="member-top">
+                <span class="avatar-lg" style="background:${esc(m.accent_color || '#2563eb')};">${esc(m.avatar_key || 'СБ')}</span>
+                <div>
+                  <div class="member-name">${esc(m.display_name)} <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span></div>
+                  <div class="member-sub mono">${esc(shortAddr(m.wallet_addr))}</div>
+                </div>
+              </div>
+              <div class="member-balance-label">Текущий баланс</div>
+              <div class="member-balance-val num" data-testid="member-balance-${esc(m.id)}">${formatUrub(m.rub_balance_urub)}</div>
+              <div class="member-stats">
+                <div class="member-stat-row"><span>Бонусы:</span><strong class="num">${formatUbonus(m.bonus_balance_ubonus)}</strong></div>
+                ${m.role === 'child' && m.daily_limit_urub > 0 ? `<div class="member-stat-row"><span>Лимит в день:</span><strong class="num">${formatUrub(m.daily_limit_urub)}</strong></div>` : ''}
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="two-col-grid" style="margin-top:20px;">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Последние операции</div>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="transactions">Все →</button>
+          </div>
+          ${txs.length ? txs.map((tx) => renderTxMiniRow(tx)).join('') : '<div style="color:var(--text-muted);font-size:13px;">Операций пока нет</div>'}
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Активные копилки</div>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="piggy">Открыть →</button>
+          </div>
+          ${
+            vaults.length
+              ? vaults
+                  .map((v) => {
+                    const tot = v.preview ? v.preview.total_with_interest : v.principal;
+                    const pend = v.preview ? v.preview.total_accrued_unpaid : v.accrued_unpaid;
+                    return `<div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+                      <div><strong>${esc(v.title)}</strong><div style="font-size:12px;color:var(--text-muted);">Ставка ${(v.rate_bps / 100).toFixed(2)}% годовых</div></div>
+                      <div style="text-align:right;"><div class="num" style="font-weight:700;">${formatUrub(tot)}</div><div class="num" style="font-size:12px;color:var(--emerald-700);">+${formatUrub(pend)} %</div></div>
+                    </div>`;
+                  })
+                  .join('')
+              : '<div style="color:var(--text-muted);font-size:13px;">Копилки ещё не созданы</div>'
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTxMiniRow(tx) {
+    const sender = findMemberByAddr(tx.sender_addr);
+    const label = tx.comment || tx.onchain_memo || tx.op_kind;
+    const isOut = tx.op_kind === 'expense';
+    return `
+      <div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <div>
+          <div style="font-weight:600;font-size:13px;">${esc(label)}</div>
+          <div style="font-size:12px;color:var(--text-muted);">${esc(sender ? sender.display_name : shortAddr(tx.sender_addr))} • ${formatDateTime(tx.block_time_utc)}</div>
+        </div>
+        <div class="num" style="font-weight:700;color:${isOut ? 'var(--rose-600)' : 'var(--text-main)'};">
+          ${tx.denom === 'ubonus' ? formatUbonus(tx.amount_raw) : (isOut ? '−' : '') + formatUrub(tx.amount_raw)}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTreasury() {
+    const d = state.dashboard;
+    if (d.user.role !== 'admin') {
+      return `
+        <div class="card" data-testid="treasury-forbidden">
+          <h2 style="margin-top:0;">Доступ ограничен (403)</h2>
+          <p style="color:var(--text-muted);">Раздел эмиссии «Центробанка» доступен только Родителю-администратору.</p>
+        </div>
+      `;
+    }
+    const members = d.members || [];
+    const me = members.find((m) => m.id === d.user.id) || { rub_balance_urub: 0 };
+    const cfg = d.contract_config || {};
+    const others = members.filter((m) => m.id !== d.user.id);
+
+    return `
+      <div data-testid="treasury-screen">
+        <div class="card cb-hero-card" style="margin-bottom:20px;">
+          <div class="kpi-grid kpi-grid-3">
+            <div class="kpi-card">
+              <div class="kpi-label">Баланс казны (админ)</div>
+              <div class="kpi-value num" data-testid="treasury-admin-balance">${formatUrub(me.rub_balance_urub)}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Общая денежная масса (urub)</div>
+              <div class="kpi-value num" data-testid="treasury-total-supply">${formatUrub(d.total_supply_urub)}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Контракт family-core</div>
+              <div class="kpi-value mono" style="font-size:13px;word-break:break-all;">${esc(shortAddr(d.contract_addr))}</div>
+            </div>
+          </div>
+          <div class="reserve-grid" style="margin-top:14px;">
+            <div class="kpi-card">
+              <div class="kpi-label">Резерв % по вкладам</div>
+              <div class="kpi-value num" data-testid="reserve-interest-val">${formatUrub(cfg.interest_reserve_urub)}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Резерв выкупа бонусов</div>
+              <div class="kpi-value num" data-testid="reserve-redemption-val">${formatUrub(cfg.bonus_redemption_reserve_urub)}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Пул наград (ubonus)</div>
+              <div class="kpi-value num" data-testid="reserve-bonus-val">${formatUbonus(cfg.bonus_emission_pool_ubonus)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-header"><div class="card-title">Выпуск валюты себе в казну (MsgMint)</div></div>
+            <form id="form-mint">
+              <div class="form-field">
+                <label>Сумма выпуска, ₽</label>
+                <input class="form-input num" name="amount" placeholder="50000" data-testid="mint-amount-input" required />
+              </div>
+              <div class="form-field">
+                <label>Основание / комментарий</label>
+                <input class="form-input" name="comment" placeholder="Бюджет на месяц" data-testid="mint-comment-input" />
+              </div>
+              <button type="submit" class="btn btn-amber" data-testid="mint-submit-btn">Выпустить urub</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><div class="card-title">Пополнение резервов family-core</div></div>
+            <form id="form-reserve">
+              <div class="form-field">
+                <label>Резервный пул</label>
+                <select class="form-input" name="kind" data-testid="reserve-kind-select">
+                  <option value="interest">Резерв процентов по копилкам (₽)</option>
+                  <option value="redemption">Резерв выкупа детских бонусов (₽)</option>
+                  <option value="bonus">Пул бонусных баллов для заданий (★)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Сумма (₽ для urub, целое число ★ для ubonus)</label>
+                <input class="form-input num" name="amount" placeholder="5000" data-testid="reserve-amount-input" required />
+              </div>
+              <button type="submit" class="btn btn-emerald" data-testid="reserve-submit-btn">Пополнить резерв</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:20px;">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Распределение средств «себе → семье»</div>
+              <div class="card-subtitle">Пакетный перевод со счёта администратора членам семьи одной транзакцией</div>
+            </div>
+          </div>
+          <form id="form-distribute">
+            <div class="distribute-list">
+              ${
+                others.length
+                  ? others
+                      .map(
+                        (m) => `
+                  <div class="distribute-row">
+                    <div>
+                      <strong>${esc(m.display_name)}</strong> <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span>
+                      <div style="font-size:12px;color:var(--text-muted);" class="num">Сейчас: ${formatUrub(m.rub_balance_urub)}</div>
+                    </div>
+                    <input class="form-input num" style="max-width:180px;" name="dist_${esc(m.id)}" placeholder="0.00 ₽" data-testid="dist-input-${esc(m.id)}" />
+                  </div>`
+                      )
+                      .join('')
+                  : '<div style="color:var(--text-muted);font-size:13px;">Добавьте членов семьи в разделе «Управление семьёй».</div>'
+              }
+            </div>
+            <div class="form-field" style="margin-top:12px;">
+              <label>Комментарий к распределению</label>
+              <input class="form-input" name="comment" placeholder="Семейный бюджет" data-testid="distribute-comment-input" />
+            </div>
+            <button type="submit" class="btn btn-primary" data-testid="distribute-submit-btn" ${others.length ? '' : 'disabled'}>Распределить средства</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderFamily() {
+    const d = state.dashboard;
+    const isAdmin = d.user.role === 'admin';
+    const members = d.members || [];
+    const invites = d.invites || [];
+
+    return `
+      ${
+        !isAdmin
+          ? `<div class="auth-alert info" data-testid="family-readonly-banner" style="margin-bottom:16px;">
+               Режим просмотра состава семьи. Добавлять участников, выпускать инвайт-коды и сбрасывать детские PIN может только Родитель-администратор («Центробанк»).
+             </div>`
+          : `<div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap;">
+               <button type="button" class="btn btn-primary" data-action="open-add-member" data-testid="btn-add-member">+ Добавить участника</button>
+               <button type="button" class="btn btn-outline" data-action="open-create-invite" data-testid="btn-create-invite">Выпустить инвайт-код</button>
+             </div>`
+      }
+
+      <div class="card">
+        <div class="card-header"><div class="card-title">Члены семьи и кошельки FirmaChain</div></div>
+        <div class="family-member-list">
+          ${members
+            .map(
+              (m) => `
+            <div class="family-member-row" data-testid="family-member-row-${esc(m.id)}">
+              <div style="display:flex;align-items:center;gap:12px;">
+                <span class="avatar-sm" style="background:${esc(m.accent_color || '#2563eb')};">${esc(m.avatar_key || 'СБ')}</span>
+                <div>
+                  <div><strong>${esc(m.display_name)}</strong> <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span></div>
+                  <div style="font-size:12px;color:var(--text-muted);">
+                    ${[m.has_password ? 'Пароль' : '', m.has_google ? 'Google OAuth' : '', m.has_pin ? 'Детский PIN' : ''].filter(Boolean).join(' • ') || '—'}
+                    ${m.role === 'child' ? ` • Дневной лимит: ${m.daily_limit_urub > 0 ? formatUrub(m.daily_limit_urub) : 'без лимита'}` : ''}
+                  </div>
+                </div>
+              </div>
+              <div class="addr-box">
+                <span class="addr-text mono" data-testid="member-address-${esc(m.id)}">${esc(shortAddr(m.wallet_addr))}</span>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="copy-addr" data-addr="${esc(m.wallet_addr)}" data-testid="copy-addr-${esc(m.id)}">Копировать</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                ${
+                  isAdmin && m.role === 'child'
+                    ? `<button type="button" class="btn btn-outline btn-sm" data-action="open-reset-pin" data-user-id="${esc(m.id)}" data-name="${esc(m.display_name)}" data-testid="reset-pin-btn-${esc(m.id)}">Сброс PIN</button>
+                       <button type="button" class="btn btn-outline btn-sm" data-action="open-edit-limit" data-user-id="${esc(m.id)}" data-name="${esc(m.display_name)}" data-limit="${m.daily_limit_urub}" data-testid="edit-limit-btn-${esc(m.id)}">Лимит</button>`
+                    : `<span class="num" style="font-weight:700;">${formatUrub(m.rub_balance_urub)}</span>`
+                }
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      ${
+        isAdmin
+          ? `<div class="card" style="margin-top:20px;">
+               <div class="card-header"><div class="card-title">Одноразовые инвайт-коды</div></div>
+               <div class="invite-card-list" data-testid="family-invites-list">
+                 ${
+                   invites.length
+                     ? invites
+                         .map(
+                           (inv) => `
+                       <div class="invite-row">
+                         <div>
+                           <strong class="mono">${esc(inv.code)}</strong>
+                           <span class="member-role-pill ${esc(inv.role)}" style="margin-left:8px;">${roleLabel(inv.role)}</span>
+                         </div>
+                         <div style="font-size:12px;color:var(--text-muted);">
+                           ${inv.used_by ? 'Использован' : `Активен до ${formatDateTime(inv.expires_at_utc)}`}
+                         </div>
+                       </div>`
+                         )
+                         .join('')
+                     : '<div style="color:var(--text-muted);font-size:13px;">Активных инвайт-кодов нет</div>'
+                 }
+               </div>
+             </div>`
+          : ''
+      }
+    `;
+  }
+
+  function renderTransactions() {
+    const d = state.dashboard;
+    const cats = d.categories || [];
+    const catMap = Object.fromEntries(cats.map((c) => [c.category_id, c]));
+    let txs = d.transactions || [];
+    if (state.txFilterKind !== 'all') {
+      txs = txs.filter((t) => t.op_kind === state.txFilterKind);
+    }
+    if (state.txSearch.trim()) {
+      const q = state.txSearch.trim().toLowerCase();
+      txs = txs.filter(
+        (t) =>
+          (t.comment || '').toLowerCase().includes(q) ||
+          (t.onchain_memo || '').toLowerCase().includes(q) ||
+          (t.tx_hash || '').toLowerCase().includes(q)
+      );
+    }
+
+    return `
+      <div class="filters-bar">
+        <input class="filter-control filter-search" id="tx-search-input" placeholder="Поиск по комментарию или tx hash..." value="${esc(state.txSearch)}" />
+        <select class="filter-control" id="tx-kind-filter">
+          <option value="all" ${state.txFilterKind === 'all' ? 'selected' : ''}>Все операции</option>
+          <option value="expense" ${state.txFilterKind === 'expense' ? 'selected' : ''}>Внешние траты</option>
+          <option value="transfer" ${state.txFilterKind === 'transfer' ? 'selected' : ''}>Переводы</option>
+          <option value="emission" ${state.txFilterKind === 'emission' ? 'selected' : ''}>Эмиссия</option>
+          <option value="vault_deposit" ${state.txFilterKind === 'vault_deposit' ? 'selected' : ''}>Копилка</option>
+        </select>
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-transfer" data-testid="qa-transfer">Перевод</button>
+        <button type="button" class="btn btn-amber btn-sm" data-action="open-expense" data-testid="qa-expense">+ Трата</button>
+      </div>
+
+      <div class="card">
+        <div class="tx-list">
+          ${
+            txs.length
+              ? txs
+                  .map((tx) => {
+                    const key = `${tx.tx_hash}_${tx.msg_index}`;
+                    const sender = findMemberByAddr(tx.sender_addr);
+                    const rec = findMemberByAddr(tx.recipient_addr);
+                    const cat = catMap[tx.category_id];
+                    const isEditComment = state.editingCommentKey === key;
+                    const isEditCat = state.editingCatKey === key;
+                    const amtClass = tx.op_kind === 'expense' ? 'expense' : tx.op_kind === 'emission' ? 'mint' : 'transfer';
+                    return `
+                      <div class="tx-row" data-testid="tx-row-${esc(key)}">
+                        <div class="tx-main">
+                          <div class="tx-title">${esc(tx.onchain_memo || tx.op_kind)}</div>
+                          <div class="tx-meta">
+                            ${esc(sender ? sender.display_name : shortAddr(tx.sender_addr))} → ${esc(rec ? rec.display_name : tx.recipient_addr === 'external' ? 'Внешняя трата' : shortAddr(tx.recipient_addr))}
+                            • Блок #${tx.height} • ${formatDateTime(tx.block_time_utc)}
+                          </div>
+                        </div>
+
+                        <div>
+                          ${
+                            isEditCat
+                              ? `<select class="inline-input" data-action="save-cat" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-version="${tx.version}" data-comment="${esc(tx.comment)}" data-testid="cat-select-${esc(key)}">
+                                   <option value="">Без категории</option>
+                                   ${cats.map((c) => `<option value="${esc(c.category_id)}" ${c.category_id === tx.category_id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+                                 </select>`
+                              : `<button type="button" class="cat-badge" data-action="edit-cat" data-key="${esc(key)}" data-testid="cat-badge-${esc(key)}">
+                                   <span class="cat-dot" style="background:${esc(cat ? cat.color : '#94a3b8')};"></span>
+                                   <span>${esc(cat ? cat.title : 'Без категории')}</span>
+                                 </button>`
+                          }
+                        </div>
+
+                        <div class="tx-comment-box">
+                          ${
+                            isEditComment
+                              ? `<div class="inline-edit-group">
+                                   <input class="inline-input" id="comment-inp-${esc(key)}" value="${esc(tx.comment || '')}" data-testid="comment-input-${esc(key)}" />
+                                   <button type="button" class="btn btn-primary btn-sm" data-action="save-comment" data-key="${esc(key)}" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-version="${tx.version}" data-cat="${esc(tx.category_id)}" data-testid="comment-save-${esc(key)}">OK</button>
+                                 </div>`
+                              : tx.comment
+                              ? `<button type="button" class="tx-comment-text" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-display-${esc(key)}">${esc(tx.comment)}</button>`
+                              : `<button type="button" class="tx-comment-empty" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-add-${esc(key)}">+ Комментарий</button>`
+                          }
+                        </div>
+
+                        <div class="tx-amount num ${amtClass}">
+                          ${tx.denom === 'ubonus' ? formatUbonus(tx.amount_raw) : (tx.op_kind === 'expense' ? '−' : '') + formatUrub(tx.amount_raw)}
+                        </div>
+                      </div>`;
+                  })
+                  .join('')
+              : '<div style="padding:20px;text-align:center;color:var(--text-muted);">Операций не найдено</div>'
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderReports() {
+    const d = state.dashboard;
+    const rep = state.reportData || { total_urub: 0, prev_total_urub: 0, excluded_internal_urub: 0, categories: [], members: [] };
+    const members = d.members || [];
+
+    const total = Number(rep.total_urub || 0);
+    let offset = 0;
+    const r = 56;
+    const circ = 2 * Math.PI * r;
+    const segs = (rep.categories || [])
+      .map((c) => {
+        const frac = total > 0 ? c.total_urub / total : 0;
+        const len = frac * circ;
+        const svg = `<circle cx="72" cy="72" r="${r}" fill="none" stroke="${esc(c.color || '#2563eb')}" stroke-width="18" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`;
+        offset += len;
+        return svg;
+      })
+      .join('');
+
+    return `
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between;margin-bottom:18px;">
+        <div class="segmented" data-testid="period-switcher">
+          <button type="button" class="seg-btn ${state.reportPeriod === 'week' ? 'active' : ''}" data-action="rep-period" data-period="week">Неделя</button>
+          <button type="button" class="seg-btn ${state.reportPeriod === 'month' ? 'active' : ''}" data-action="rep-period" data-period="month">Месяц</button>
+          <button type="button" class="seg-btn ${state.reportPeriod === 'year' ? 'active' : ''}" data-action="rep-period" data-period="year">Год</button>
+        </div>
+
+        <div class="segmented" data-testid="slice-switcher">
+          <button type="button" class="seg-btn ${state.reportSlice === 'self' ? 'active' : ''}" data-action="rep-slice" data-slice="self">Свои траты</button>
+          <button type="button" class="seg-btn ${state.reportSlice === 'relative' ? 'active' : ''}" data-action="rep-slice" data-slice="relative">Траты родных</button>
+          <button type="button" class="seg-btn ${state.reportSlice === 'family' ? 'active' : ''}" data-action="rep-slice" data-slice="family">Вся семья</button>
+        </div>
+      </div>
+
+      ${
+        state.reportSlice === 'relative'
+          ? `<div class="chip-row" data-testid="relatives-subfilter" style="margin-bottom:16px;">
+               ${members
+                 .map(
+                   (m) => `<button type="button" class="filter-chip ${state.reportMemberId === m.id ? 'active' : ''}" data-action="rep-member" data-member-id="${esc(m.id)}">${esc(m.display_name)}</button>`
+                 )
+                 .join('')}
+             </div>`
+          : ''
+      }
+
+      <div class="kpi-grid kpi-grid-3" style="margin-bottom:20px;">
+        <div class="kpi-card">
+          <div class="kpi-label">Внешние траты за период</div>
+          <div class="kpi-value num" data-testid="report-slice-total">${formatUrub(rep.total_urub)}</div>
+          <div class="kpi-note">Часовой пояс: ${esc(rep.timezone || d.family_timezone || 'Europe/Moscow')}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Прошлый период</div>
+          <div class="kpi-value num">${formatUrub(rep.prev_total_urub)}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Исключено внутренних переводов и копилок</div>
+          <div class="kpi-value num">${formatUrub(rep.excluded_internal_urub)}</div>
+          <div class="kpi-note">Не искажают общесемейный расход</div>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-header"><div class="card-title">Структура по категориям</div></div>
+          <div class="donut-layout">
+            <svg width="144" height="144" viewBox="0 0 144 144" aria-label="Диаграмма категорий">
+              <circle cx="72" cy="72" r="${r}" fill="none" stroke="#e2e8f0" stroke-width="18"></circle>
+              ${segs}
+            </svg>
+            <div class="cat-bars" style="flex:1;">
+              ${
+                (rep.categories || []).length
+                  ? rep.categories
+                      .map(
+                        (c) => `
+                    <div class="cat-bar-item">
+                      <div class="cat-bar-head">
+                        <span>${esc(c.title)}</span>
+                        <strong class="num">${formatUrub(c.total_urub)} (${(c.share_bps / 100).toFixed(1)}%)</strong>
+                      </div>
+                      <div class="cat-bar-track"><div class="cat-bar-fill" style="width:${Math.min(100, c.share_bps / 100)}%;background:${esc(c.color || '#2563eb')};"></div></div>
+                    </div>`
+                      )
+                      .join('')
+                  : '<div style="color:var(--text-muted);font-size:13px;">Внешних трат за выбранный период нет</div>'
+              }
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">Сравнение участников семьи</div></div>
+          <div class="cat-bars">
+            ${(rep.members || [])
+              .map((m) => {
+                const maxM = Math.max(1, ...(rep.members || []).map((x) => x.total_urub));
+                const pct = Math.round((m.total_urub / maxM) * 100);
+                return `
+                  <div class="cat-bar-item">
+                    <div class="cat-bar-head">
+                      <span>${esc(m.display_name)}</span>
+                      <strong class="num">${formatUrub(m.total_urub)} (${m.tx_count} оп.)</strong>
+                    </div>
+                    <div class="cat-bar-track"><div class="cat-bar-fill" style="width:${pct}%;background:${esc(m.accent_color || '#2563eb')};"></div></div>
+                  </div>`;
+              })
+              .join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderKids() {
+    const d = state.dashboard;
+    const u = d.user;
+    const isParent = u.role === 'admin' || u.role === 'parent';
+    const kids = (d.members || []).filter((m) => m.role === 'child');
+    const activeKid = u.role === 'child' ? kids.find((k) => k.id === u.id) : kids.find((k) => k.id === state.selectedKidId) || kids[0];
+    const tasks = d.tasks || [];
+    const vaults = (d.vaults || []).filter((v) => !v.closed && (!activeKid || v.owner === activeKid.wallet_addr));
+    const cfg = d.contract_config || { urub_per_bonus_num: 1000, bonus_den: 1 };
+
+    const statusLabel = (s) => ({ open: 'Доступно', in_progress: 'В работе', submitted: 'На проверке', approved: 'Выполнено', cancelled: 'Отменено' }[s] || s);
+    const statusCls = (s) => (s === 'approved' ? 'done' : s === 'submitted' ? 'pending' : 'available');
+
+    return `
+      ${
+        kids.length > 0
+          ? `<div class="chip-row" data-testid="kids-child-switcher" style="margin-bottom:16px;">
+               ${kids
+                 .map(
+                   (k) => `<button type="button" class="filter-chip ${activeKid && activeKid.id === k.id ? 'active' : ''}" data-action="select-kid" data-kid-id="${esc(k.id)}">${esc(k.display_name)}</button>`
+                 )
+                 .join('')}
+             </div>`
+          : ''
+      }
+
+      <div class="kids-hero" style="margin-bottom:20px;">
+        <div>
+          <div style="font-size:13px;opacity:0.9;">Бонусный баланс ${activeKid ? `(${esc(activeKid.display_name)})` : ''}</div>
+          <div class="bonus-big num" data-testid="kid-bonus-balance">${formatUbonus(activeKid ? activeKid.bonus_balance_ubonus : 0)}</div>
+          <div style="font-size:13px;margin-top:4px;">Карманный счёт: <strong class="num" data-testid="kid-rub-balance">${formatUrub(activeKid ? activeKid.rub_balance_urub : 0)}</strong></div>
+        </div>
+        ${isParent ? `<button type="button" class="btn btn-amber" data-action="open-create-task">+ Создать задание</button>` : ''}
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-header"><div class="card-title">Задания детям</div></div>
+          <div class="chore-list">
+            ${
+              tasks.length
+                ? tasks
+                    .map((t) => {
+                      let actions = '';
+                      if (u.role === 'child') {
+                        if (t.status === 'open') actions = `<button type="button" class="btn btn-emerald btn-sm" data-action="task-claim" data-id="${t.task_id}">Взять</button>`;
+                        else if (t.status === 'in_progress') actions = `<button type="button" class="btn btn-primary btn-sm" data-action="task-submit" data-id="${t.task_id}">Сдать на проверку</button>`;
+                      } else if (isParent && t.status === 'submitted') {
+                        actions = `
+                          <button type="button" class="btn btn-emerald btn-sm" data-action="task-approve" data-id="${t.task_id}" data-testid="approve-chore-${t.task_id}">Принять</button>
+                          <button type="button" class="btn btn-outline btn-sm" data-action="task-reject" data-id="${t.task_id}">На доработку</button>
+                        `;
+                      }
+                      return `
+                        <div class="chore-item ${t.status === 'approved' ? 'completed' : ''}">
+                          <div>
+                            <div style="font-weight:600;">${esc(t.title)}</div>
+                            <div style="font-size:12px;color:var(--text-muted);">${esc(t.description || 'Без описания')}</div>
+                            <span class="status-pill ${statusCls(t.status)}" style="margin-top:6px;display:inline-block;">${statusLabel(t.status)}</span>
+                          </div>
+                          <div style="text-align:right;display:flex;flex-direction:column;gap:6px;align-items:flex-end;">
+                            <span class="chore-reward num">+${formatUbonus(t.reward_ubonus)}</span>
+                            <div style="display:flex;gap:6px;">${actions}</div>
+                          </div>
+                        </div>`;
+                    })
+                    .join('')
+                : '<div style="color:var(--text-muted);font-size:13px;">Заданий пока нет</div>'
+            }
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Конвертер бонусов (ubonus → urub)</div>
+              <div class="card-subtitle">Курс: ${cfg.bonus_den || 1} ★ = ${formatUrub(cfg.urub_per_bonus_num || 1000)}</div>
+            </div>
+          </div>
+          <form id="form-convert" class="converter-box">
+            <div class="form-field">
+              <label>Сколько бонусов обменять (★)</label>
+              <input class="form-input num" type="number" min="1" step="1" name="amount_ubonus" id="convert-bonus-input" value="10" data-testid="convert-bonus-input" required />
+            </div>
+            <div class="form-field">
+              <label>Куда зачислить рубли</label>
+              <select class="form-input" name="vault_id">
+                <option value="">На свободный кошелёк</option>
+                ${vaults.map((v) => `<option value="${v.vault_id}">Сразу в копилку «${esc(v.title)}»</option>`).join('')}
+              </select>
+            </div>
+            <div class="converter-preview">
+              <span>К зачислению:</span>
+              <strong class="num" id="convert-rub-preview" data-testid="convert-rub-preview">${formatUrub(Math.floor(10 / (cfg.bonus_den || 1)) * (cfg.urub_per_bonus_num || 1000))}</strong>
+            </div>
+            <button type="submit" class="btn btn-amber" style="width:100%;margin-top:12px;" data-testid="convert-submit-btn">Обменять бонусы</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPiggy() {
+    const d = state.dashboard;
+    const vaults = (d.vaults || []).filter((v) => !v.closed);
+    const active = vaults.find((v) => v.vault_id === state.selectedVaultId) || vaults[0];
+
+    const vaultDetail = active
+      ? (() => {
+          const prev = active.preview;
+          const principal = Number(active.principal || 0);
+          const pending = Number(prev ? prev.total_accrued_unpaid : active.accrued_unpaid || 0);
+          const total = principal + pending;
+          const goal = Number(active.goal_amount || 0);
+          const pct = goal > 0 ? Math.min(100, Math.round((total / goal) * 100)) : 100;
+          return `
+            <div class="card" style="margin-top:16px;">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">${esc(active.title)}</div>
+                  <div class="card-subtitle">Ставка ${(active.rate_bps / 100).toFixed(2)}% годовых • Actual/365 Fixed • Владелец: ${esc((findMemberByAddr(active.owner) || {}).display_name || shortAddr(active.owner))}</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary btn-sm" data-action="open-vault-deposit" data-id="${active.vault_id}">Пополнить</button>
+                  <button type="button" class="btn btn-emerald btn-sm" data-action="vault-capitalize" data-id="${active.vault_id}" data-testid="capitalize-btn" ${state.busyText ? 'disabled' : ''}>${state.busyText || 'Капитализировать %'}</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-action="open-vault-withdraw" data-id="${active.vault_id}">Вывести</button>
+                </div>
+              </div>
+
+              <div class="kpi-grid kpi-grid-3" style="margin-bottom:16px;">
+                <div class="kpi-card">
+                  <div class="kpi-label">Итого с процентами</div>
+                  <div class="kpi-value num" data-testid="piggy-total-with-interest">${formatUrub(total)}</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Тело вклада</div>
+                  <div class="kpi-value num">${formatUrub(principal)}</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Набежавшие % (UTC)</div>
+                  <div class="kpi-value num" style="color:var(--emerald-700);" data-testid="piggy-pending-interest">+${formatUrub(pending)}</div>
+                </div>
+              </div>
+
+              ${
+                goal > 0
+                  ? `<div style="margin-bottom:16px;">
+                       <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px;">
+                         <span>Прогресс к цели (${formatUrub(goal)})</span><strong class="num">${pct}%</strong>
+                       </div>
+                       <div class="progress-track-lg"><div class="progress-fill-lg" style="width:${pct}%;"></div></div>
+                     </div>`
+                  : ''
+              }
+
+              <div class="explain-callout">
+                <strong>Устойчивость к простоям Raspberry Pi:</strong> проценты начисляются в контракте <span class="mono">family-core</span> по календарному времени UTC (<code>Actual/365 Fixed</code>, <code>Uint256</code> с переносом субкопеечного остатка <code>remainder_num</code>). Даже если сервер был выключен неделю, при первом обращении <code>ClockGuard</code> синхронизирует часы узла и начислит ровно столько же до копейки.
+              </div>
+            </div>
+          `;
+        })()
+      : '<div class="card" style="margin-top:16px;">Копилки ещё не созданы. Создайте первую копилку с календарной ставкой.</div>';
+
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+        <div class="piggy-selector-grid" style="flex:1;">
+          ${vaults
+            .map(
+              (v) => `
+            <button type="button" class="piggy-tab-card ${active && active.vault_id === v.vault_id ? 'active' : ''}" data-action="select-vault" data-id="${v.vault_id}">
+              <strong>${esc(v.title)}</strong>
+              <div class="num" style="font-size:13px;color:var(--emerald-700);margin-top:4px;">${formatUrub(v.preview ? v.preview.total_with_interest : v.principal)}</div>
+            </button>`
+            )
+            .join('')}
+        </div>
+        <button type="button" class="btn btn-emerald" data-action="open-create-vault">+ Новая копилка</button>
+      </div>
+      ${vaultDetail}
+    `;
+  }
+
+  function bindGlobalEvents() {
+    document.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-action], [data-screen]');
+      if (!btn) {
+        if (e.target.id === 'modal-backdrop') closeModal();
+        return;
+      }
+
+      if (btn.classList.contains('nav-btn') && btn.dataset.screen) {
+        await navigate(btn.dataset.screen);
+        return;
+      }
+
+      const action = btn.dataset.action;
+      if (!action) return;
+
+      try {
+        if (action === 'go-screen') {
+          await navigate(btn.dataset.screen);
+        } else if (action === 'auth-tab') {
+          state.authTab = btn.dataset.tab;
+          state.authError = '';
+          renderAuth();
+        } else if (action === 'kid-submode') {
+          state.kidSubmode = btn.dataset.submode;
+          state.authError = '';
+          renderAuth();
+        } else if (action === 'invite-method') {
+          state.inviteMethod = btn.dataset.method;
+          renderAuth();
+        } else if (action === 'select-kid-login') {
+          state.selectedKidLoginId = btn.dataset.kidId;
+          state.authError = '';
+          renderAuth();
+        } else if (action === 'pin-key') {
+          const k = btn.dataset.key;
+          if (k === 'C') state.pinInput = '';
+          else if (k === '⌫') state.pinInput = state.pinInput.slice(0, -1);
+          else if (state.pinInput.length < 6) state.pinInput += k;
+          const inp = document.querySelector('[data-testid="auth-pin-input"]');
+          if (inp) inp.value = state.pinInput;
+        } else if (action === 'google-start') {
+          const purpose = state.authTab === 'setup' ? 'setup' : 'login';
+          window.location.href = `/api/v1/auth/google/start?purpose=${purpose}`;
+        } else if (action === 'google-invite') {
+          const code = document.querySelector('[data-testid="auth-invite-code"]')?.value?.trim() || '';
+          window.location.href = `/api/v1/auth/google/start?purpose=invite&invite_code=${encodeURIComponent(code)}`;
+        } else if (action === 'logout') {
+          await api('/api/v1/auth/logout', { method: 'POST' });
+          state.dashboard = null;
+          state.authError = '';
+          await loadAuthAndRoute();
+        } else if (action === 'copy-active-address') {
+          if (state.dashboard?.user?.wallet_addr) await copyText(state.dashboard.user.wallet_addr);
+        } else if (action === 'copy-addr') {
+          await copyText(btn.dataset.addr);
+        } else if (action === 'close-modal') {
+          closeModal();
+        } else if (action === 'open-transfer') {
+          openTransferModal();
+        } else if (action === 'open-expense') {
+          openExpenseModal();
+        } else if (action === 'open-add-member') {
+          openAddMemberModal();
+        } else if (action === 'open-create-invite') {
+          openCreateInviteModal();
+        } else if (action === 'open-reset-pin') {
+          openResetPinModal(btn.dataset.userId, btn.dataset.name);
+        } else if (action === 'open-edit-limit') {
+          openEditLimitModal(btn.dataset.userId, btn.dataset.name, btn.dataset.limit);
+        } else if (action === 'edit-comment') {
+          state.editingCommentKey = btn.dataset.key;
+          renderScreen();
+        } else if (action === 'edit-cat') {
+          state.editingCatKey = btn.dataset.key;
+          renderScreen();
+        } else if (action === 'save-comment') {
+          const key = btn.dataset.key;
+          const inp = document.getElementById(`comment-inp-${key}`);
+          await saveAnnotation(btn.dataset.txHash, Number(btn.dataset.msgIndex), btn.dataset.cat, inp ? inp.value : '', Number(btn.dataset.version));
+        } else if (action === 'rep-period') {
+          state.reportPeriod = btn.dataset.period;
+          await loadReport();
+          renderScreen();
+        } else if (action === 'rep-slice') {
+          state.reportSlice = btn.dataset.slice;
+          await loadReport();
+          renderScreen();
+        } else if (action === 'rep-member') {
+          state.reportMemberId = btn.dataset.memberId;
+          await loadReport();
+          renderScreen();
+        } else if (action === 'select-kid') {
+          state.selectedKidId = btn.dataset.kidId;
+          renderScreen();
+        } else if (action === 'open-create-task') {
+          openCreateTaskModal();
+        } else if (action === 'task-claim') {
+          await api(`/api/v1/tasks/${btn.dataset.id}/claim`, { method: 'POST' });
+          showToast('Задание взято в работу');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (action === 'task-submit') {
+          await api(`/api/v1/tasks/${btn.dataset.id}/submit`, { method: 'POST', body: { note: 'Готово!' } });
+          showToast('Задание отправлено на проверку');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (action === 'task-approve') {
+          await api(`/api/v1/tasks/${btn.dataset.id}/approve`, { method: 'POST' });
+          showToast('Задание принято, бонусы начислены!');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (action === 'task-reject') {
+          await api(`/api/v1/tasks/${btn.dataset.id}/reject`, { method: 'POST', body: { reason: 'Нужно доработать' } });
+          showToast('Задание возвращено на доработку');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (action === 'select-vault') {
+          state.selectedVaultId = Number(btn.dataset.id);
+          renderScreen();
+        } else if (action === 'open-create-vault') {
+          openCreateVaultModal();
+        } else if (action === 'open-vault-deposit') {
+          openVaultDepositModal(btn.dataset.id);
+        } else if (action === 'open-vault-withdraw') {
+          openVaultWithdrawModal(btn.dataset.id);
+        } else if (action === 'vault-capitalize') {
+          state.busyText = 'Синхронизация календаря узла…';
+          renderScreen();
+          try {
+            await api(`/api/v1/vaults/${btn.dataset.id}/capitalize`, { method: 'POST' });
+            showToast('Проценты капитализированы');
+            await refreshDashboard();
+          } finally {
+            state.busyText = '';
+            renderChrome();
+            renderScreen();
+          }
+        }
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.addEventListener('change', async (e) => {
+      const el = e.target;
+      if (el.id === 'tx-kind-filter') {
+        state.txFilterKind = el.value;
+        renderScreen();
+      } else if (el.dataset.action === 'save-cat') {
+        await saveAnnotation(el.dataset.txHash, Number(el.dataset.msgIndex), el.value, el.dataset.comment || '', Number(el.dataset.version));
+      }
+    });
+
+    document.addEventListener('input', (e) => {
+      const el = e.target;
+      if (el.id === 'tx-search-input') {
+        state.txSearch = el.value;
+        renderScreen();
+      } else if (el.id === 'convert-bonus-input') {
+        const cfg = state.dashboard?.contract_config || { urub_per_bonus_num: 1000, bonus_den: 1 };
+        const amt = Math.max(0, parseInt(el.value || '0', 10) || 0);
+        const out = Math.floor(amt / (cfg.bonus_den || 1)) * (cfg.urub_per_bonus_num || 1000);
+        const prev = document.getElementById('convert-rub-preview');
+        if (prev) prev.textContent = formatUrub(out);
+      }
+    });
+
+    document.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const fd = new FormData(form);
+      try {
+        if (form.id === 'form-setup') {
+          const mintUrub = parseRubToUrub(fd.get('initial_mint') || '0') || 0;
+          await api('/api/v1/auth/setup', {
+            method: 'POST',
+            body: {
+              bank_name: fd.get('bank_name'),
+              display_name: fd.get('display_name'),
+              login: fd.get('login'),
+              password: fd.get('password'),
+              initial_mint_urub: mintUrub,
+            },
+          });
+          state.authError = '';
+          await loadAuthAndRoute();
+        } else if (form.id === 'form-login') {
+          await api('/api/v1/auth/login', {
+            method: 'POST',
+            body: { login: fd.get('login'), password: fd.get('password') },
+          });
+          state.authError = '';
+          await loadAuthAndRoute();
+        } else if (form.id === 'form-kid-pin') {
+          await api('/api/v1/auth/kid-login', {
+            method: 'POST',
+            body: { user_id: state.selectedKidLoginId, pin: fd.get('pin') },
+          });
+          state.pinInput = '';
+          state.authError = '';
+          await loadAuthAndRoute();
+        } else if (form.id === 'form-kid-invite' || form.id === 'form-invite') {
+          await api('/api/v1/auth/invite-register', {
+            method: 'POST',
+            body: {
+              code: fd.get('code'),
+              display_name: fd.get('display_name'),
+              relation: fd.get('relation') || '',
+              login: fd.get('login') || '',
+              password: fd.get('password') || '',
+              pin: fd.get('pin') || '',
+            },
+          });
+          state.authError = '';
+          await loadAuthAndRoute();
+        } else if (form.id === 'form-mint') {
+          const amt = parseRubToUrub(fd.get('amount'));
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          await api('/api/v1/treasury/mint', { method: 'POST', body: { amount_urub: amt, comment: fd.get('comment') || '' } });
+          showToast(`Выпущено ${formatUrub(amt)}`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-reserve') {
+          const kind = fd.get('kind');
+          const raw = fd.get('amount');
+          const amt = kind === 'bonus' ? parseInt(raw, 10) : parseRubToUrub(raw);
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          await api('/api/v1/treasury/fund-reserve', { method: 'POST', body: { kind, amount: amt } });
+          showToast('Резерв пополнен');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-distribute') {
+          const transfers = [];
+          for (const [k, v] of fd.entries()) {
+            if (k.startsWith('dist_') && String(v).trim()) {
+              const amt = parseRubToUrub(v);
+              if (amt && amt > 0) transfers.push({ to_user_id: k.slice(5), amount_urub: amt });
+            }
+          }
+          if (!transfers.length) throw new Error('Укажите сумму хотя бы одному участнику');
+          await api('/api/v1/treasury/distribute', { method: 'POST', body: { transfers, comment: fd.get('comment') || '' } });
+          showToast('Средства распределены');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-transfer') {
+          const amt = parseRubToUrub(fd.get('amount'));
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          await api('/api/v1/txs/transfer', {
+            method: 'POST',
+            body: { to_user_id: fd.get('to_user_id'), amount_urub: amt, comment: fd.get('comment') || '' },
+          });
+          closeModal();
+          showToast('Перевод выполнен');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-expense') {
+          const amt = parseRubToUrub(fd.get('amount'));
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          await api('/api/v1/txs/expense', {
+            method: 'POST',
+            body: {
+              title: fd.get('title') || '',
+              category_id: fd.get('category_id') || 'other',
+              amount_urub: amt,
+              comment: fd.get('comment') || '',
+            },
+          });
+          closeModal();
+          showToast('Трата зафиксирована');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-add-member') {
+          const role = fd.get('role');
+          const secret = fd.get('secret') || '';
+          await api('/api/v1/family/members', {
+            method: 'POST',
+            body: {
+              display_name: fd.get('display_name'),
+              relation: fd.get('relation') || '',
+              role,
+              login: fd.get('login') || '',
+              password: role === 'parent' ? secret : '',
+              pin: role === 'child' ? secret : '',
+              daily_limit_urub: parseRubToUrub(fd.get('daily_limit') || '0') || 0,
+            },
+          });
+          closeModal();
+          showToast('Участник добавлен, кошелёк firma1... создан');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-create-invite') {
+          const res = await api('/api/v1/family/invites', { method: 'POST', body: { role: fd.get('role') } });
+          closeModal();
+          showToast(`Инвайт-код создан: ${res.invite.code}`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-reset-pin') {
+          await api(`/api/v1/family/members/${fd.get('user_id')}/reset-pin`, { method: 'POST', body: { pin: fd.get('pin') } });
+          closeModal();
+          showToast('PIN обновлён');
+          await refreshDashboard();
+          renderScreen();
+        } else if (form.id === 'form-edit-limit') {
+          const lim = parseRubToUrub(fd.get('daily_limit') || '0') || 0;
+          await api(`/api/v1/family/members/${fd.get('user_id')}/limit`, { method: 'PUT', body: { daily_limit_urub: lim } });
+          closeModal();
+          showToast('Дневной лимит обновлён');
+          await refreshDashboard();
+          renderScreen();
+        } else if (form.id === 'form-create-task') {
+          await api('/api/v1/tasks', {
+            method: 'POST',
+            body: {
+              title: fd.get('title'),
+              description: fd.get('description') || '',
+              reward_ubonus: parseInt(fd.get('reward_ubonus'), 10),
+              assignee_id: fd.get('assignee_id') || '',
+            },
+          });
+          closeModal();
+          showToast('Задание создано');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-convert') {
+          const vid = fd.get('vault_id');
+          await api('/api/v1/bonuses/convert', {
+            method: 'POST',
+            body: {
+              amount_ubonus: parseInt(fd.get('amount_ubonus'), 10),
+              auto_deposit_vault_id: vid ? Number(vid) : null,
+            },
+          });
+          showToast('Бонусы конвертированы');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-create-vault') {
+          const goal = String(fd.get('goal_amount') || '').trim() ? parseRubToUrub(fd.get('goal_amount')) : null;
+          const ratePct = parseFloat(String(fd.get('rate_pct') || '12').replace(',', '.'));
+          const rateBps = Math.max(0, Math.round((isNaN(ratePct) ? 0 : ratePct) * 100));
+          await api('/api/v1/vaults', {
+            method: 'POST',
+            body: {
+              owner_id: fd.get('owner_id') || '',
+              title: fd.get('title'),
+              goal_amount_urub: goal,
+              rate_bps: rateBps,
+              policy: fd.get('policy') || 'flexible',
+            },
+          });
+          closeModal();
+          showToast('Копилка создана');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-vault-deposit') {
+          const amt = parseRubToUrub(fd.get('amount'));
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          await api(`/api/v1/vaults/${fd.get('vault_id')}/deposit`, { method: 'POST', body: { amount_urub: amt } });
+          closeModal();
+          showToast('Копилка пополнена');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-vault-withdraw') {
+          const amt = parseRubToUrub(fd.get('amount'));
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          await api(`/api/v1/vaults/${fd.get('vault_id')}/withdraw`, { method: 'POST', body: { amount_urub: amt } });
+          closeModal();
+          showToast('Средства выведены на счёт');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        }
+      } catch (err) {
+        if (form.id.startsWith('form-setup') || form.id.startsWith('form-login') || form.id.startsWith('form-kid') || form.id.startsWith('form-invite')) {
+          state.authError = err.message;
+          renderAuth();
+        } else {
+          showToast(err.message, 'error');
+        }
+      }
+    });
+  }
+
+  async function navigate(screen) {
+    if (!SCREEN_META[screen]) return;
+    state.screen = screen;
+    window.location.hash = `#${screen}`;
+    if (screen === 'reports') {
+      await loadReport();
+    }
+    renderChrome();
+    renderScreen();
+  }
+
+  async function saveAnnotation(txHash, msgIndex, categoryId, comment, expectedVersion) {
+    try {
+      await api(`/api/v1/txs/${encodeURIComponent(txHash)}/${msgIndex}/annotation`, {
+        method: 'PUT',
+        body: { category_id: categoryId, comment, expected_version: expectedVersion },
+      });
+      state.editingCommentKey = null;
+      state.editingCatKey = null;
+      showToast('Аннотация сохранена в SQLite WAL');
+      await refreshDashboard();
+      renderScreen();
+    } catch (err) {
+      if (err.status === 409 && err.data && err.data.current) {
+        showToast(`Конфликт версий (409): актуальный комментарий «${err.data.current.comment}» (v${err.data.current.version}). Обновите и сохраните снова.`, 'error');
+        await refreshDashboard();
+        renderScreen();
+      } else {
+        showToast(err.message, 'error');
+      }
+    }
+  }
+
+  function openTransferModal() {
+    const others = (state.dashboard?.members || []).filter((m) => m.id !== state.dashboard.user.id);
+    openModal(`
+      <h3 style="margin-top:0;">Перевод члену семьи</h3>
+      <form id="form-transfer">
+        <div class="form-field">
+          <label>Получатель</label>
+          <select class="form-input" name="to_user_id" data-testid="transfer-to-select" required>
+            ${others.map((m) => `<option value="${esc(m.id)}">${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Сумма, ₽</label>
+          <input class="form-input num" name="amount" placeholder="1500.00" data-testid="transfer-amount-input" required />
+        </div>
+        <div class="form-field">
+          <label>Комментарий</label>
+          <input class="form-input" name="comment" placeholder="Карманные на неделю" />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary" data-testid="transfer-submit-btn">Отправить</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openExpenseModal() {
+    const cats = (state.dashboard?.categories || []).filter((c) => c.kind === 'expense');
+    openModal(`
+      <h3 style="margin-top:0;">Записать внешнюю трату</h3>
+      <form id="form-expense">
+        <div class="form-field">
+          <label>Название покупки</label>
+          <input class="form-input" name="title" placeholder="Продукты в магазине" data-testid="expense-title-input" required />
+        </div>
+        <div class="form-field">
+          <label>Категория</label>
+          <select class="form-input" name="category_id" data-testid="expense-category-select">
+            ${cats.map((c) => `<option value="${esc(c.category_id)}">${esc(c.title)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Сумма, ₽</label>
+          <input class="form-input num" name="amount" placeholder="850.50" data-testid="expense-amount-input" required />
+        </div>
+        <div class="form-field">
+          <label>Комментарий</label>
+          <input class="form-input" name="comment" placeholder="Молоко, овощи, хлеб" data-testid="expense-comment-input" />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-amber" data-testid="expense-submit-btn">Зафиксировать трату</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openAddMemberModal() {
+    openModal(`
+      <h3 style="margin-top:0;">Добавить участника семьи</h3>
+      <form id="form-add-member">
+        <div class="form-field">
+          <label>Имя</label>
+          <input class="form-input" name="display_name" placeholder="Мария" data-testid="add-member-name" required />
+        </div>
+        <div class="form-field">
+          <label>Роль</label>
+          <select class="form-input" name="role" data-testid="add-member-role">
+            <option value="parent">Член семьи (Родитель)</option>
+            <option value="child">Ребёнок (PIN)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Логин (для родителя)</label>
+          <input class="form-input" name="login" placeholder="maria" data-testid="add-member-login" />
+        </div>
+        <div class="form-field">
+          <label>Пароль (родитель, от 6 симв.) или PIN (ребёнок, 4–6 цифр)</label>
+          <input class="form-input" type="password" name="secret" data-testid="add-member-secret" required />
+        </div>
+        <div class="form-field">
+          <label>Дневной лимит ребёнка, ₽ (0 = без лимита)</label>
+          <input class="form-input num" name="daily_limit" value="0" />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary" data-testid="add-member-submit">Создать с кошельком firma1...</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openCreateInviteModal() {
+    openModal(`
+      <h3 style="margin-top:0;">Выпустить одноразовый инвайт-код</h3>
+      <form id="form-create-invite">
+        <div class="form-field">
+          <label>Роль приглашаемого</label>
+          <select class="form-input" name="role" data-testid="create-invite-role">
+            <option value="parent">Член семьи (Родитель)</option>
+            <option value="child">Ребёнок (PIN)</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary" data-testid="create-invite-submit">Создать код</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openResetPinModal(userId, name) {
+    openModal(`
+      <h3 style="margin-top:0;">Сброс PIN: ${esc(name)}</h3>
+      <form id="form-reset-pin">
+        <input type="hidden" name="user_id" value="${esc(userId)}" />
+        <div class="form-field">
+          <label>Новый PIN (4–6 цифр)</label>
+          <input class="form-input num" name="pin" maxlength="6" data-testid="reset-pin-input" required />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary" data-testid="reset-pin-submit">Сохранить PIN</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openEditLimitModal(userId, name, currentLimit) {
+    openModal(`
+      <h3 style="margin-top:0;">Дневной лимит: ${esc(name)}</h3>
+      <form id="form-edit-limit">
+        <input type="hidden" name="user_id" value="${esc(userId)}" />
+        <div class="form-field">
+          <label>Лимит в день, ₽ (0 = без лимита)</label>
+          <input class="form-input num" name="daily_limit" value="${(Number(currentLimit || 0) / 100).toFixed(2)}" required />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Обновить лимит</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openCreateTaskModal() {
+    const kids = (state.dashboard?.members || []).filter((m) => m.role === 'child');
+    openModal(`
+      <h3 style="margin-top:0;">Новое детское задание</h3>
+      <form id="form-create-task">
+        <div class="form-field">
+          <label>Название задания</label>
+          <input class="form-input" name="title" placeholder="Убрать в комнате" required />
+        </div>
+        <div class="form-field">
+          <label>Описание</label>
+          <input class="form-input" name="description" placeholder="Сложить игрушки и пропылесосить" />
+        </div>
+        <div class="form-field">
+          <label>Награда (★ ubonus)</label>
+          <input class="form-input num" type="number" min="1" name="reward_ubonus" value="20" required />
+        </div>
+        <div class="form-field">
+          <label>Исполнитель</label>
+          <select class="form-input" name="assignee_id">
+            <option value="">Открытое (для любого ребёнка)</option>
+            ${kids.map((k) => `<option value="${esc(k.id)}">${esc(k.display_name)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-amber">Создать задание</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openCreateVaultModal() {
+    const members = state.dashboard?.members || [];
+    const isParent = state.dashboard?.user?.role !== 'child';
+    openModal(`
+      <h3 style="margin-top:0;">Новая копилка с %</h3>
+      <form id="form-create-vault">
+        <div class="form-field">
+          <label>Название цели</label>
+          <input class="form-input" name="title" placeholder="На велосипед" required />
+        </div>
+        ${
+          isParent
+            ? `<div class="form-field">
+                 <label>Владелец копилки</label>
+                 <select class="form-input" name="owner_id">
+                   ${members.map((m) => `<option value="${esc(m.id)}">${esc(m.display_name)}</option>`).join('')}
+                 </select>
+               </div>
+               <div class="form-field">
+                 <label>Годовая ставка (%)</label>
+                 <input class="form-input num" name="rate_pct" value="12" required />
+               </div>`
+            : `<input type="hidden" name="rate_pct" value="0" />`
+        }
+        <div class="form-field">
+          <label>Целевая сумма, ₽ (необязательно)</label>
+          <input class="form-input num" name="goal_amount" placeholder="15000" />
+        </div>
+        <div class="form-field">
+          <label>Режим снятия</label>
+          <select class="form-input" name="policy">
+            <option value="flexible">Свободный (Flexible)</option>
+            <option value="goal_locked">До достижения цели (GoalLocked)</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-emerald">Создать копилку</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openVaultDepositModal(vaultId) {
+    openModal(`
+      <h3 style="margin-top:0;">Пополнить копилку</h3>
+      <form id="form-vault-deposit">
+        <input type="hidden" name="vault_id" value="${esc(vaultId)}" />
+        <div class="form-field">
+          <label>Сумма пополнения, ₽</label>
+          <input class="form-input num" name="amount" placeholder="2000" required />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Пополнить</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function openVaultWithdrawModal(vaultId) {
+    openModal(`
+      <h3 style="margin-top:0;">Вывести из копилки</h3>
+      <form id="form-vault-withdraw">
+        <input type="hidden" name="vault_id" value="${esc(vaultId)}" />
+        <div class="form-field">
+          <label>Сумма вывода, ₽</label>
+          <input class="form-input num" name="amount" placeholder="1000" required />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+          <button type="submit" class="btn btn-amber">Вывести</button>
+        </div>
+      </form>
+    `);
+  }
+
+  document.addEventListener('DOMContentLoaded', initApp);
+})();

@@ -1,3 +1,38 @@
+# Семейный банк (Family Bank на базе FirmaChain)
+
+Домашний банковский процессинг и семейный кошелёк на базе локального узла **FirmaChain** (`firmachaind` + CosmWasm-контракт `family-core`), тонкого Go-бэкенда **`family-api`** (SQLite WAL, Google OAuth2 / локальный вход / детский PIN, автокошельки `firma1...`, индексатор, отчёты) и автономного веб-интерфейса (`web/`), оптимизированный для **Raspberry Pi 4B (`linux/arm64`)** и `linux/amd64`.
+
+## Быстрый старт (Docker Compose)
+
+```bash
+cp .env.example .env
+# При необходимости укажите GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / WALLET_MASTER_KEY в .env
+docker compose up -d
+```
+
+После запуска откройте веб-интерфейс: **http://localhost:8080** (или `http://<IP-Raspberry-Pi>:8080` из домашней сети).
+Первый зарегистрированный пользователь автоматически становится Родителем-администратором («Центробанк»).
+
+### Остановка, бэкап и e2e-проверка
+
+```bash
+# Остановка с сохранением обоих томов (firmachain_data + family_api_data):
+docker compose down
+
+# Консистентный бэкап обоих томов (архив с правами 0600):
+./scripts/backup.sh
+
+# Восстановление из бэкапа:
+./scripts/restore.sh ./backups/family-bank-backup-*.tar.gz
+
+# Полный сквозной e2e-автотест (Docker Compose + простой + бэкап/восстановление):
+./scripts/test-e2e.sh
+```
+
+Подробная архитектура и эксплуатационный профиль Raspberry Pi 4B — в [docs/architecture.md](docs/architecture.md) и [docs/raspberry-pi-stand.md](docs/raspberry-pi-stand.md).
+
+---
+
 # FirmaChain
 
 [![GitHub tag (latest SemVer)](https://img.shields.io/github/v/tag/firmachain/firmachain)](https://github.com/firmachain/firmachain/releases)

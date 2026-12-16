@@ -1,11 +1,9 @@
-# Single-node FirmaChain stand tuned for Raspberry Pi 4B (linux/arm64, 2-8 GiB RAM, SD/SSD)
+# Full Family Bank stack tuned for Raspberry Pi 4B (linux/arm64, 2-8 GiB RAM, SD/SSD)
 # and local development/CI (linux/amd64).
 #
 # Quick start:
 #   docker compose up -d
 #   docker compose down
-#
-# See docs/raspberry-pi-stand.md for backup, restore, and downtime autotest instructions.
 
 services:
   firmachain:
@@ -28,19 +26,17 @@ services:
       CHAIN_ID: ${CHAIN_ID:-family-bank-1}
       MONIKER: ${MONIKER:-family-bank-node}
       MIN_GAS_PRICES: ${MIN_GAS_PRICES:-0ufct}
-      # SD-card & flash wear protection: do not produce empty blocks when idle.
       CREATE_EMPTY_BLOCKS: ${CREATE_EMPTY_BLOCKS:-false}
       CREATE_EMPTY_BLOCKS_INTERVAL: ${CREATE_EMPTY_BLOCKS_INTERVAL:-0s}
-      TIMEOUT_COMMIT: ${TIMEOUT_COMMIT:-2s}
+      TIMEOUT_COMMIT: ${TIMEOUT_COMMIT:-1s}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # State pruning and bounded IAVL cache for Raspberry Pi 4B (2-8 GiB RAM).
       PRUNING: ${PRUNING:-custom}
-      PRUNING_KEEP_RECENT: ${PRUNING_KEEP_RECENT:-100}
+      PRUNING_KEEP_RECENT: ${PRUNING_KEEP_RECENT:-1000}
       PRUNING_INTERVAL: ${PRUNING_INTERVAL:-50}
-      IAVL_CACHE_SIZE: ${IAVL_CACHE_SIZE:-100000}
-      # Keep Go heap bounded inside container memory limit.
-      GOMEMLIMIT: ${GOMEMLIMIT:-1024MiB}
-      GOGC: ${GOGC:-50}
+      IAVL_CACHE_SIZE: ${IAVL_CACHE_SIZE:-50000}
+      MIN_RETAIN_BLOCKS: ${MIN_RETAIN_BLOCKS:-0}
+      GOMEMLIMIT: ${GOMEMLIMIT:-1100MiB}
+      GOGC: ${GOGC:-75}
     volumes:
       - firmachain_data:/var/lib/firmachain
     mem_limit: ${MEM_LIMIT:-1536m}
@@ -58,5 +54,58 @@ services:
       retries: 20
       start_period: 15s
 
+  family-api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.family-api
+    image: ${FAMILY_API_IMAGE:-family-bank-api:local}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      firmachain:
+        condition: service_healthy
+    ports:
+      - "${API_BIND_ADDR:-0.0.0.0}:${API_PORT:-8080}:8080"
+    environment:
+      LISTEN_ADDR: ":8080"
+      DATA_DIR: "/var/lib/family-api"
+      DB_PATH: "/var/lib/family-api/family-api.db"
+      WEB_DIR: "/srv/web"
+      WASM_PATH: "/usr/local/share/family-bank/family_core.wasm"
+      CHAIN_ID: ${CHAIN_ID:-family-bank-1}
+      CHAIN_RPC_URL: "http://firmachain:26657"
+      CHAIN_REST_URL: "http://firmachain:1317"
+      BOOTSTRAP_KEY_FILE: "/var/lib/firmachain/bootstrap-treasury.json"
+      WALLET_MASTER_KEY: ${WALLET_MASTER_KEY:-}
+      FAMILY_TIMEZONE: ${FAMILY_TIMEZONE:-Europe/Moscow}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-168}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-}
+      GOOGLE_AUTH_URL: ${GOOGLE_AUTH_URL:-https://accounts.google.com/o/oauth2/v2/auth}
+      GOOGLE_TOKEN_URL: ${GOOGLE_TOKEN_URL:-https://oauth2.googleapis.com/token}
+      GOOGLE_USERINFO_URL: ${GOOGLE_USERINFO_URL:-https://openidconnect.googleapis.com/v1/userinfo}
+      GOMEMLIMIT: ${API_GOMEMLIMIT:-192MiB}
+      GOGC: ${API_GOGC:-50}
+    volumes:
+      - family_api_data:/var/lib/family-api
+      - firmachain_data:/var/lib/firmachain:ro
+    mem_limit: ${API_MEM_LIMIT:-256m}
+    memswap_limit: ${API_MEMSWAP_LIMIT:-256m}
+    cpus: ${API_CPU_LIMIT:-1.0}
+    logging:
+      driver: json-file
+      options:
+        max-size: "${LOG_MAX_SIZE:-10m}"
+        max-file: "${LOG_MAX_FILE:-3}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/api/v1/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
 volumes:
   firmachain_data:
+  family_api_data:

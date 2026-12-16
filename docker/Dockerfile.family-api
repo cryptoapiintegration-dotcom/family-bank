@@ -1,0 +1,78 @@
+# syntax=docker/dockerfile:1
+# Multi-arch build (linux/amd64, linux/arm64) for family-api + family_core.wasm + static web UI.
+
+FROM --platform=$BUILDPLATFORM rust:1.88-bookworm AS wasm-builder
+ARG BUILDARCH
+WORKDIR /src
+RUN set -eu; \
+    case "${BUILDARCH:-amd64}" in \
+      amd64) barch="x86_64" ;; \
+      arm64) barch="aarch64" ;; \
+      *) echo "Unsupported BUILDARCH: ${BUILDARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --location --retry 3 --silent --show-error \
+      "https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-${barch}-linux.tar.gz" \
+      | tar -xz -C /usr/local --strip-components=1 "binaryen-version_123/bin/wasm-opt" "binaryen-version_123/lib" \
+    && rustup target add wasm32-unknown-unknown
+COPY contracts/family-core /src/contracts/family-core
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/contracts/family-core/target \
+    RUSTFLAGS="-C link-arg=--allow-undefined -C link-arg=-s" \
+    cargo build --release --target wasm32-unknown-unknown \
+      --manifest-path /src/contracts/family-core/Cargo.toml \
+    && mkdir -p /out \
+    && wasm-opt -Os \
+      --enable-bulk-memory \
+      --enable-sign-ext \
+      --enable-nontrapping-float-to-int \
+      --enable-mutable-globals \
+      --enable-multivalue \
+      --signext-lowering \
+      --llvm-memory-copy-fill-lowering \
+      --llvm-nontrapping-fptoint-lowering \
+      /src/contracts/family-core/target/wasm32-unknown-unknown/release/family_core.wasm \
+      -o /out/family_core.wasm
+
+# golang:1.23.4-alpine3.20 (multi-arch manifest index)
+FROM --platform=$BUILDPLATFORM golang@sha256:6a84ccdb73e005d0ee7bfff6066f230612ca9dff3e88e31bfc752523c3a271f8 AS go-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+COPY . .
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOWORK=off \
+    go build -mod=readonly -trimpath -ldflags="-w -s" \
+    -o /out/family-api ./cmd/family-api
+
+# alpine:3.20.3 (multi-arch manifest index)
+FROM alpine@sha256:1e42bbe2508154c9126d48c2b8a75420c3544343bf86fd041fb7527e017a4b4a AS runtime
+RUN apk add --no-cache ca-certificates curl tzdata \
+    && addgroup -S -g 10001 firmachain \
+    && adduser -S -D -H -u 10001 -G firmachain firmachain \
+    && install -d -o firmachain -g firmachain /var/lib/family-api /usr/local/share/family-bank /srv/web
+
+COPY --from=go-builder /out/family-api /usr/local/bin/family-api
+COPY --from=wasm-builder /out/family_core.wasm /usr/local/share/family-bank/family_core.wasm
+COPY web /srv/web
+
+ENV LISTEN_ADDR=:8080 \
+    DATA_DIR=/var/lib/family-api \
+    DB_PATH=/var/lib/family-api/family-api.db \
+    WEB_DIR=/srv/web \
+    WASM_PATH=/usr/local/share/family-bank/family_core.wasm \
+    CHAIN_ID=family-bank-1 \
+    CHAIN_RPC_URL=http://firmachain:26657 \
+    CHAIN_REST_URL=http://firmachain:1317 \
+    BOOTSTRAP_KEY_FILE=/var/lib/firmachain/bootstrap-treasury.json \
+    FAMILY_TIMEZONE=Europe/Moscow
+
+USER 10001:10001
+WORKDIR /var/lib/family-api
+VOLUME /var/lib/family-api
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/family-api"]
