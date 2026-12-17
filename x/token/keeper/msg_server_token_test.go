@@ -214,9 +214,23 @@ func TestInitGenesisChecksBankMetadata(t *testing.T) {
 	badBase.Display = "other"
 	badBase.DenomUnits = []*banktypes.DenomUnit{{Denom: "ugenx", Exponent: 0}, {Denom: "other", Exponent: 6}}
 
-	for _, md := range map[string]banktypes.Metadata{"symbol": badSymbol, "exponent": badExp, "display": badDisplay, "base": badBase} {
-		bk.SetDenomMetaData(ctx, md)
-		requirePanicContains(t, "bank metadata of token ugen does not match token metadata", func() { tk.InitGenesis(ctx, gs) })
+	cases := []struct {
+		name      string
+		md        banktypes.Metadata
+		wantPanic string
+	}{
+		{name: "symbol", md: badSymbol, wantPanic: "bank metadata of token ugen does not match token metadata"},
+		{name: "exponent", md: badExp, wantPanic: "bank metadata of token ugen does not match token metadata"},
+		{name: "display", md: badDisplay, wantPanic: "bank metadata of token ugen does not match token metadata"},
+		{name: "base", md: badBase, wantPanic: "denom metadata of token ugen is not set in the bank genesis"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caseCtx, _ := ctx.CacheContext()
+			bk.SetDenomMetaData(caseCtx, tc.md)
+			requirePanicContains(t, tc.wantPanic, func() { tk.InitGenesis(caseCtx, gs) })
+		})
 	}
 
 	bk.SetDenomMetaData(ctx, good)
