@@ -63,4 +63,13 @@ pub enum ContractError {
 
     #[error("Arithmetic overflow")]
     Overflow {},
+
+    #[error("Unsupported currency denom: {denom}")]
+    UnsupportedDenom { denom: String },
+
+    #[error("Reason must not be empty")]
+    EmptyReason {},
+
+    #[error("Auto-deposit to vault is only supported for {rub_denom}")]
+    VaultCurrencyMismatch { rub_denom: String },
 }

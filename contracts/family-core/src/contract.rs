@@ -6,12 +6,14 @@ use cosmwasm_std::{
 use crate::accrual::{checkpoint_accrual, compute_accrual};
 use crate::error::ContractError;
 use crate::msg::{
-    ExecuteMsg, InstantiateMsg, MemberEntry, MemberRoleResponse, MembersResponse,
-    PreviewVaultResponse, QueryMsg, TasksResponse, VaultsResponse, WithdrawalPolicyInput,
+    CurrencyConversionEntry, CurrencyConversionResponse, ExecuteMsg, InstantiateMsg, MemberEntry,
+    MemberRoleResponse, MembersResponse, PreviewVaultResponse, QueryMsg, TasksResponse,
+    VaultsResponse, WithdrawalPolicyInput,
 };
 use crate::state::{
-    ChildSpendPolicy, Config, Role, SavingsVault, Task, TaskStatus, WithdrawalPolicy,
-    CHILD_POLICIES, CONFIG, MAX_RATE_BPS, ROLES, TASKS, VAULTS,
+    ChildSpendPolicy, Config, ConversionRateConfig, Role, SavingsVault, Task, TaskStatus,
+    WithdrawalPolicy, CHILD_POLICIES, CONFIG, CONVERSION_RATES, MAX_RATE_BPS, REDEMPTION_RESERVES,
+    ROLES, TASKS, VAULTS,
 };
 
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -42,6 +44,15 @@ pub fn instantiate(
         next_vault_id: 1,
     };
     CONFIG.save(deps.storage, &config)?;
+    CONVERSION_RATES.save(
+        deps.storage,
+        &config.rub_denom,
+        &ConversionRateConfig {
+            amount_per_bonus_num: msg.urub_per_bonus_num,
+            bonus_den: msg.bonus_den,
+            min_convert_ubonus: msg.min_convert_ubonus,
+        },
+    )?;
 
     ROLES.save(deps.storage, &info.sender, &Role::Parent)?;
 
@@ -88,6 +99,24 @@ pub fn execute(
             bonus_den,
             min_convert_ubonus,
         ),
+        ExecuteMsg::SetCurrencyConversionRate {
+            denom,
+            amount_per_bonus_num,
+            bonus_den,
+            min_convert_ubonus,
+        } => exec_set_currency_conversion_rate(
+            deps,
+            info,
+            denom,
+            amount_per_bonus_num,
+            bonus_den,
+            min_convert_ubonus,
+        ),
+        ExecuteMsg::AwardBonus {
+            child,
+            amount_ubonus,
+            reason,
+        } => exec_award_bonus(deps, info, child, amount_ubonus, reason),
         ExecuteMsg::FundInterestReserve {} => exec_fund_interest_reserve(deps, info),
         ExecuteMsg::FundRedemptionReserve {} => exec_fund_redemption_reserve(deps, info),
         ExecuteMsg::FundBonusPool {} => exec_fund_bonus_pool(deps, info),
@@ -107,9 +136,17 @@ pub fn execute(
         }
         ExecuteMsg::CancelTask { task_id } => exec_cancel_task(deps, env, info, task_id),
         ExecuteMsg::ConvertBonus {
+            target_denom,
             auto_deposit_vault_id,
             min_block_time,
-        } => exec_convert_bonus(deps, env, info, auto_deposit_vault_id, min_block_time),
+        } => exec_convert_bonus(
+            deps,
+            env,
+            info,
+            target_denom,
+            auto_deposit_vault_id,
+            min_block_time,
+        ),
         ExecuteMsg::CreateVault {
             owner,
             title,
@@ -200,6 +237,26 @@ fn single_coin(info: &MessageInfo, expected_denom: &str) -> Result<Uint128, Cont
     Ok(amount)
 }
 
+fn is_supported_money_denom(config: &Config, denom: &str) -> bool {
+    denom == config.rub_denom || denom == "uusd" || denom == "ueur"
+}
+
+fn single_money_coin(info: &MessageInfo, config: &Config) -> Result<Coin, ContractError> {
+    if info.funds.len() != 1 {
+        return Err(ContractError::InvalidFunds {
+            expected: format!("{}, uusd, or ueur", config.rub_denom),
+        });
+    }
+    let coin = info.funds[0].clone();
+    if !is_supported_money_denom(config, &coin.denom) {
+        return Err(ContractError::UnsupportedDenom { denom: coin.denom });
+    }
+    if coin.amount.is_zero() {
+        return Err(ContractError::ZeroAmount {});
+    }
+    Ok(coin)
+}
+
 fn exec_register_member(
     deps: DepsMut,
     info: MessageInfo,
@@ -254,21 +311,103 @@ fn exec_set_conversion_rate(
     bonus_den: u128,
     min_convert_ubonus: Uint128,
 ) -> Result<Response, ContractError> {
+    let config = CONFIG.load(deps.storage)?;
+    exec_set_currency_conversion_rate(
+        deps,
+        info,
+        config.rub_denom,
+        urub_per_bonus_num,
+        bonus_den,
+        min_convert_ubonus,
+    )
+}
+
+fn exec_set_currency_conversion_rate(
+    deps: DepsMut,
+    info: MessageInfo,
+    denom: String,
+    amount_per_bonus_num: u128,
+    bonus_den: u128,
+    min_convert_ubonus: Uint128,
+) -> Result<Response, ContractError> {
     require_parent(deps.as_ref(), &info.sender)?;
-    if urub_per_bonus_num == 0 || bonus_den == 0 {
+    if amount_per_bonus_num == 0 || bonus_den == 0 {
         return Err(ContractError::InvalidConversionRate {});
     }
     let mut config = CONFIG.load(deps.storage)?;
-    config.urub_per_bonus_num = urub_per_bonus_num;
-    config.bonus_den = bonus_den;
-    config.min_convert_ubonus = min_convert_ubonus;
+    if !is_supported_money_denom(&config, &denom) {
+        return Err(ContractError::UnsupportedDenom { denom });
+    }
+    CONVERSION_RATES.save(
+        deps.storage,
+        &denom,
+        &ConversionRateConfig {
+            amount_per_bonus_num,
+            bonus_den,
+            min_convert_ubonus,
+        },
+    )?;
+    if denom == config.rub_denom {
+        config.urub_per_bonus_num = amount_per_bonus_num;
+        config.bonus_den = bonus_den;
+        config.min_convert_ubonus = min_convert_ubonus;
+        CONFIG.save(deps.storage, &config)?;
+    }
+
+    let mut ev = Event::new("conversion_rate_updated")
+        .add_attribute("denom", denom.clone())
+        .add_attribute("amount_per_bonus_num", amount_per_bonus_num.to_string())
+        .add_attribute("bonus_den", bonus_den.to_string())
+        .add_attribute("min_convert_ubonus", min_convert_ubonus);
+    if denom == config.rub_denom {
+        ev = ev.add_attribute("urub_per_bonus_num", amount_per_bonus_num.to_string());
+    }
+
+    Ok(Response::new().add_event(ev))
+}
+
+fn exec_award_bonus(
+    deps: DepsMut,
+    info: MessageInfo,
+    child: String,
+    amount_ubonus: Uint128,
+    reason: String,
+) -> Result<Response, ContractError> {
+    require_parent(deps.as_ref(), &info.sender)?;
+    if amount_ubonus.is_zero() {
+        return Err(ContractError::ZeroAmount {});
+    }
+    let reason_trimmed = reason.trim().to_string();
+    if reason_trimmed.is_empty() {
+        return Err(ContractError::EmptyReason {});
+    }
+    let child_addr = deps.api.addr_validate(&child)?;
+    let _ = require_member(deps.as_ref(), &child_addr)?;
+
+    let mut config = CONFIG.load(deps.storage)?;
+    if config.bonus_emission_pool_ubonus < amount_ubonus {
+        return Err(ContractError::InsufficientBonusPool {
+            available: config.bonus_emission_pool_ubonus,
+            required: amount_ubonus,
+        });
+    }
+    config.bonus_emission_pool_ubonus = config
+        .bonus_emission_pool_ubonus
+        .checked_sub(amount_ubonus)
+        .map_err(|_| ContractError::Overflow {})?;
     CONFIG.save(deps.storage, &config)?;
 
-    Ok(Response::new().add_event(
-        Event::new("conversion_rate_updated")
-            .add_attribute("urub_per_bonus_num", urub_per_bonus_num.to_string())
-            .add_attribute("bonus_den", bonus_den.to_string())
-            .add_attribute("min_convert_ubonus", min_convert_ubonus),
+    let send_msg = BankMsg::Send {
+        to_address: child_addr.to_string(),
+        amount: vec![Coin::new(amount_ubonus, config.bonus_denom)],
+    };
+
+    Ok(Response::new().add_message(send_msg).add_event(
+        Event::new("bonus_awarded")
+            .add_attribute("child", child_addr)
+            .add_attribute("sender", info.sender)
+            .add_attribute("amount_ubonus", amount_ubonus)
+            .add_attribute("reason", reason_trimmed),
     ))
 }
 
@@ -350,16 +489,28 @@ fn exec_fund_redemption_reserve(
 ) -> Result<Response, ContractError> {
     require_parent(deps.as_ref(), &info.sender)?;
     let mut config = CONFIG.load(deps.storage)?;
-    let amount = single_coin(&info, &config.rub_denom)?;
-    config.bonus_redemption_reserve_urub = config
-        .bonus_redemption_reserve_urub
-        .checked_add(amount)
+    let coin = single_money_coin(&info, &config)?;
+    let current = if coin.denom == config.rub_denom {
+        config.bonus_redemption_reserve_urub
+    } else {
+        REDEMPTION_RESERVES
+            .may_load(deps.storage, &coin.denom)?
+            .unwrap_or_default()
+    };
+    let next_reserve = current
+        .checked_add(coin.amount)
         .map_err(|_| ContractError::Overflow {})?;
-    CONFIG.save(deps.storage, &config)?;
+    REDEMPTION_RESERVES.save(deps.storage, &coin.denom, &next_reserve)?;
+    if coin.denom == config.rub_denom {
+        config.bonus_redemption_reserve_urub = next_reserve;
+        CONFIG.save(deps.storage, &config)?;
+    }
 
     Ok(Response::new().add_event(
         Event::new("redemption_reserve_funded")
-            .add_attribute("amount", amount)
+            .add_attribute("denom", coin.denom)
+            .add_attribute("amount", coin.amount)
+            .add_attribute("reserve", next_reserve)
             .add_attribute(
                 "bonus_redemption_reserve_urub",
                 config.bonus_redemption_reserve_urub,
@@ -395,9 +546,9 @@ fn exec_record_expense(
 ) -> Result<Response, ContractError> {
     let role = require_member(deps.as_ref(), &info.sender)?;
     let config = CONFIG.load(deps.storage)?;
-    let amount = single_coin(&info, &config.rub_denom)?;
+    let coin = single_money_coin(&info, &config)?;
 
-    if role == Role::Child {
+    if role == Role::Child && coin.denom == config.rub_denom {
         if let Some(mut policy) = CHILD_POLICIES.may_load(deps.storage, &info.sender)? {
             if !policy.daily_limit_urub.is_zero() {
                 let today = env.block.time.seconds() / SECONDS_PER_DAY;
@@ -407,13 +558,13 @@ fn exec_record_expense(
                 }
                 let next_spent = policy
                     .spent_today_urub
-                    .checked_add(amount)
+                    .checked_add(coin.amount)
                     .map_err(|_| ContractError::Overflow {})?;
                 if next_spent > policy.daily_limit_urub {
                     return Err(ContractError::SpendLimitExceeded {
                         limit: policy.daily_limit_urub,
                         spent: policy.spent_today_urub,
-                        requested: amount,
+                        requested: coin.amount,
                     });
                 }
                 policy.spent_today_urub = next_spent;
@@ -423,13 +574,13 @@ fn exec_record_expense(
     }
 
     let burn_msg = BankMsg::Burn {
-        amount: vec![Coin::new(amount, config.rub_denom.clone())],
+        amount: vec![coin.clone()],
     };
 
     let mut ev = Event::new("expense_recorded")
         .add_attribute("spender", info.sender)
-        .add_attribute("denom", config.rub_denom)
-        .add_attribute("amount", amount);
+        .add_attribute("denom", coin.denom)
+        .add_attribute("amount", coin.amount);
     if let Some(m) = memo {
         ev = ev.add_attribute("memo", m);
     }
@@ -607,6 +758,7 @@ fn exec_approve_task(
     Ok(Response::new().add_message(send_msg).add_event(
         Event::new("task_approved")
             .add_attribute("task_id", task_id.to_string())
+            .add_attribute("title", task.title)
             .add_attribute("assignee", assignee)
             .add_attribute("reward_ubonus", task.reward_ubonus),
     ))
@@ -667,6 +819,7 @@ fn exec_convert_bonus(
     deps: DepsMut,
     env: Env,
     info: MessageInfo,
+    target_denom: Option<String>,
     auto_deposit_vault_id: Option<u64>,
     min_block_time: Option<u64>,
 ) -> Result<Response, ContractError> {
@@ -674,40 +827,74 @@ fn exec_convert_bonus(
     let mut config = CONFIG.load(deps.storage)?;
     let bonus_sent = single_coin(&info, &config.bonus_denom)?;
 
-    if bonus_sent < config.min_convert_ubonus {
+    let target = target_denom
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| config.rub_denom.clone());
+
+    if !is_supported_money_denom(&config, &target) {
+        return Err(ContractError::UnsupportedDenom { denom: target });
+    }
+    if auto_deposit_vault_id.is_some() && target != config.rub_denom {
+        return Err(ContractError::VaultCurrencyMismatch {
+            rub_denom: config.rub_denom,
+        });
+    }
+
+    let rate = match CONVERSION_RATES.may_load(deps.storage, &target)? {
+        Some(r) => r,
+        None if target == config.rub_denom => ConversionRateConfig {
+            amount_per_bonus_num: config.urub_per_bonus_num,
+            bonus_den: config.bonus_den,
+            min_convert_ubonus: config.min_convert_ubonus,
+        },
+        None => return Err(ContractError::InvalidConversionRate {}),
+    };
+
+    if bonus_sent < rate.min_convert_ubonus {
         return Err(ContractError::BelowMinConversion {
             amount: bonus_sent,
-            min_amount: config.min_convert_ubonus,
+            min_amount: rate.min_convert_ubonus,
         });
     }
 
     let b = bonus_sent.u128();
-    let units = b / config.bonus_den;
+    let units = b / rate.bonus_den;
     let b_used = units
-        .checked_mul(config.bonus_den)
+        .checked_mul(rate.bonus_den)
         .ok_or(ContractError::Overflow {})?;
     if b_used == 0 {
         return Err(ContractError::BelowMinConversion {
             amount: bonus_sent,
-            min_amount: Uint128::from(config.bonus_den),
+            min_amount: Uint128::from(rate.bonus_den),
         });
     }
     let change = b - b_used;
-    let urub_out_u128 = units
-        .checked_mul(config.urub_per_bonus_num)
+    let amount_out_u128 = units
+        .checked_mul(rate.amount_per_bonus_num)
         .ok_or(ContractError::Overflow {})?;
-    let urub_out = Uint128::from(urub_out_u128);
+    let amount_out = Uint128::from(amount_out_u128);
 
-    if config.bonus_redemption_reserve_urub < urub_out {
+    let reserve = if target == config.rub_denom {
+        config.bonus_redemption_reserve_urub
+    } else {
+        REDEMPTION_RESERVES
+            .may_load(deps.storage, &target)?
+            .unwrap_or_default()
+    };
+    if reserve < amount_out {
         return Err(ContractError::InsufficientRedemptionReserve {
-            available: config.bonus_redemption_reserve_urub,
-            required: urub_out,
+            available: reserve,
+            required: amount_out,
         });
     }
-    config.bonus_redemption_reserve_urub = config
-        .bonus_redemption_reserve_urub
-        .checked_sub(urub_out)
+    let next_reserve = reserve
+        .checked_sub(amount_out)
         .map_err(|_| ContractError::Overflow {})?;
+    REDEMPTION_RESERVES.save(deps.storage, &target, &next_reserve)?;
+    if target == config.rub_denom {
+        config.bonus_redemption_reserve_urub = next_reserve;
+    }
 
     let mut resp = Response::new().add_message(BankMsg::Burn {
         amount: vec![Coin::new(Uint128::from(b_used), config.bonus_denom.clone())],
@@ -720,11 +907,18 @@ fn exec_convert_bonus(
         });
     }
 
+    let urub_out_attr = if target == config.rub_denom {
+        amount_out
+    } else {
+        Uint128::zero()
+    };
     let mut ev = Event::new("bonus_converted")
         .add_attribute("sender", info.sender.clone())
         .add_attribute("bonus_burned", Uint128::from(b_used))
         .add_attribute("bonus_change", Uint128::from(change))
-        .add_attribute("urub_out", urub_out);
+        .add_attribute("target_denom", target.clone())
+        .add_attribute("amount_out", amount_out)
+        .add_attribute("urub_out", urub_out_attr);
 
     if let Some(vault_id) = auto_deposit_vault_id {
         require_fresh_block_time(&env, min_block_time)?;
@@ -740,14 +934,14 @@ fn exec_convert_bonus(
         let outcome = checkpoint_accrual(&mut vault, &mut config, env.block.time.seconds())?;
         vault.principal = vault
             .principal
-            .checked_add(urub_out)
+            .checked_add(amount_out)
             .map_err(|_| ContractError::Overflow {})?;
         VAULTS.save(deps.storage, vault_id, &vault)?;
         ev = ev.add_attribute("auto_deposit_vault_id", vault_id.to_string());
         resp = resp.add_event(
             Event::new("vault_deposited")
                 .add_attribute("vault_id", vault_id.to_string())
-                .add_attribute("amount", urub_out)
+                .add_attribute("amount", amount_out)
                 .add_attribute("principal", vault.principal),
         );
         if outcome.reserve_depleted {
@@ -760,7 +954,7 @@ fn exec_convert_bonus(
     } else {
         resp = resp.add_message(BankMsg::Send {
             to_address: info.sender.to_string(),
-            amount: vec![Coin::new(urub_out, config.rub_denom.clone())],
+            amount: vec![Coin::new(amount_out, target)],
         });
     }
 
@@ -1385,6 +1579,47 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
                 new_remainder_num: step.new_remainder_num,
             })
         }
+        QueryMsg::CurrencyConversion {} => {
+            let config = CONFIG.load(deps.storage)?;
+            let mut denoms = vec![config.rub_denom.clone(), "uusd".to_string(), "ueur".to_string()];
+            for item in CONVERSION_RATES.range(deps.storage, None, None, Order::Ascending) {
+                let (d, _) = item?;
+                if !denoms.contains(&d) {
+                    denoms.push(d);
+                }
+            }
+            let mut currencies = Vec::with_capacity(denoms.len());
+            for d in denoms {
+                let rate = match CONVERSION_RATES.may_load(deps.storage, &d)? {
+                    Some(r) => r,
+                    None if d == config.rub_denom => ConversionRateConfig {
+                        amount_per_bonus_num: config.urub_per_bonus_num,
+                        bonus_den: config.bonus_den,
+                        min_convert_ubonus: config.min_convert_ubonus,
+                    },
+                    None => ConversionRateConfig {
+                        amount_per_bonus_num: 0,
+                        bonus_den: 1,
+                        min_convert_ubonus: Uint128::zero(),
+                    },
+                };
+                let reserve = if d == config.rub_denom {
+                    config.bonus_redemption_reserve_urub
+                } else {
+                    REDEMPTION_RESERVES
+                        .may_load(deps.storage, &d)?
+                        .unwrap_or_default()
+                };
+                currencies.push(CurrencyConversionEntry {
+                    denom: d,
+                    amount_per_bonus_num: rate.amount_per_bonus_num,
+                    bonus_den: rate.bonus_den,
+                    min_convert_ubonus: rate.min_convert_ubonus,
+                    redemption_reserve: reserve,
+                });
+            }
+            to_json_binary(&CurrencyConversionResponse { currencies })
+        }
     }
 }
 
@@ -1724,6 +1959,7 @@ mod tests {
             env.clone(),
             message_info(&child, &[Coin::new(10u128, "ubonus")]),
             ExecuteMsg::ConvertBonus {
+                target_denom: None,
                 auto_deposit_vault_id: Some(1),
                 min_block_time: None,
             },
@@ -1904,5 +2140,107 @@ mod tests {
         let cfg: Config =
             from_json(query(deps.as_ref(), env, QueryMsg::Config {}).unwrap()).unwrap();
         assert_eq!(cfg.interest_reserve_urub, Uint128::new(2699));
+    }
+
+    #[test]
+    fn test_award_bonus_multicurrency_rate_convert_and_expense() {
+        let (mut deps, parent, child, env) = setup();
+
+        // Fund bonus pool
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(500u128, "ubonus")]),
+            ExecuteMsg::FundBonusPool {},
+        )
+        .unwrap();
+
+        // Direct bonus award with reason
+        let award_res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::AwardBonus {
+                child: child.to_string(),
+                amount_ubonus: Uint128::new(25),
+                reason: "Мытьё посуды".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(award_res.messages.len(), 1);
+        assert!(award_res.events.iter().any(|e| {
+            e.ty == "bonus_awarded"
+                && e.attributes
+                    .iter()
+                    .any(|a| a.key == "reason" && a.value == "Мытьё посуды")
+        }));
+
+        // Set USD conversion rate: 1 ubonus = 100 uusd ($1.00), min 1
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::SetCurrencyConversionRate {
+                denom: "uusd".to_string(),
+                amount_per_bonus_num: 100,
+                bonus_den: 1,
+                min_convert_ubonus: Uint128::new(1),
+            },
+        )
+        .unwrap();
+
+        // Fund USD redemption reserve
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(5_000u128, "uusd")]),
+            ExecuteMsg::FundRedemptionReserve {},
+        )
+        .unwrap();
+
+        // Convert 10 ubonus -> 1000 uusd ($10.00)
+        let conv_res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[Coin::new(10u128, "ubonus")]),
+            ExecuteMsg::ConvertBonus {
+                target_denom: Some("uusd".to_string()),
+                auto_deposit_vault_id: None,
+                min_block_time: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(conv_res.messages.len(), 2);
+        assert_eq!(
+            conv_res.messages[1].msg,
+            cosmwasm_std::CosmosMsg::Bank(BankMsg::Send {
+                to_address: child.to_string(),
+                amount: vec![Coin::new(1000u128, "uusd")],
+            })
+        );
+
+        let rates: CurrencyConversionResponse =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::CurrencyConversion {}).unwrap())
+                .unwrap();
+        let usd = rates.currencies.iter().find(|c| c.denom == "uusd").unwrap();
+        assert_eq!(usd.amount_per_bonus_num, 100);
+        assert_eq!(usd.redemption_reserve, Uint128::new(4000));
+
+        // Multicurrency expense in uusd
+        let exp_res = execute(
+            deps.as_mut(),
+            env,
+            message_info(&child, &[Coin::new(250u128, "uusd")]),
+            ExecuteMsg::RecordExpense {
+                memo: Some("Книга".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            exp_res.messages[0].msg,
+            cosmwasm_std::CosmosMsg::Bank(BankMsg::Burn {
+                amount: vec![Coin::new(250u128, "uusd")],
+            })
+        );
     }
 }

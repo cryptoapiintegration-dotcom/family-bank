@@ -28,7 +28,7 @@ flowchart LR
 
         subgraph ChainCtn["Контейнер firmachaind (UID 10001)"]
             Comet["CometBFT v0.38.21 (create_empty_blocks = false)"]
-            Bank["x/bank + x/token (ufct, urub, ubonus)"]
+            Bank["x/bank + x/token (ufct, urub, uusd, ueur, ubonus)"]
             Auth["x/auth + x/authz + x/feegrant"]
             Wasm["x/wasm: контракт family-core (роли, задания, копилки, % по календарю)"]
             ChainVol[("LevelDB + Wasm (/var/lib/firmachain)")]
@@ -65,7 +65,7 @@ flowchart LR
 | Доменная сущность / функция | Контур хранения | Механизм реализации | Источник истины | Почему выбран этот контур |
 | --- | --- | --- | --- | --- |
 | Криптографические счета членов семьи (`firma1...`) | **FirmaChain** | `x/auth` (`app/params/app_params.go`, префикс `firma`) | Блокчейн | Подпись операций ключом конкретного родителя или ребёнка |
-| Денежные и бонусные балансы (`urub`, `ubonus`) и эмиссия | **FirmaChain** | `x/token` (`MsgCreateToken`, `MsgMint`) + `x/bank` (хранение `Supply` и балансов) | Блокчейн (`x/bank`) | В `x/token` (`proto/firmachain/token/token_data.proto`) именно `x/bank` — единственный источник истины по балансам и `TotalSupply` (до `2^256 - 1`) |
+| Денежные и бонусные балансы (`urub`, `uusd`, `ueur`, `ubonus`), эмиссия и сжигание | **FirmaChain** | `x/token` (`MsgCreateToken`, `MsgMint`, `MsgBurn`) + `x/bank` (хранение `Supply` и балансов) | Блокчейн (`x/bank`) | В `x/token` (`proto/firmachain/token/token_data.proto`) именно `x/bank` — единственный источник истины по балансам и `TotalSupply` (до `2^256 - 1`) |
 | Переводы между членами семьи | **FirmaChain** | `cosmos.bank.v1beta1.MsgSend` / `MsgMultiSend` и методы `family-core` | Блокчейн | Атомарное списание и зачисление с неизменяемым аудиторским следом |
 | Оплата комиссий (газа) за детей и родителей | **FirmaChain** | `x/feegrant` (`BasicAllowance` в `ufct` от казначейства) + `minimum-gas-prices = "0ufct"` | Блокчейн | Ребёнку не нужно иметь технический токен `ufct` для отправки транзакций |
 | Роли (`Parent`, `Child`), лимиты и права на операции | **FirmaChain** | Стейт контракта `family-core` (`x/wasm`) + гранты `x/authz` | Блокчейн | Проверка прав принудительно исполняется узлом при каждой транзакции, даже при прямом обращении к RPC мимо веб-бэкенда |
@@ -89,7 +89,11 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | `ufct` (`fct`) | Нативный (генезис) | `18` | `x/mint` отключён (`inflation = 0`) | Генезис / валидатор | Стейк единственного валидатора и технический учёт газа (`minimum-gas-prices = "0ufct"` + `x/feegrant`) |
 | `urub` (`rub`) | `RUB` (`TokenIDFromSymbol("RUB") = "urub"`) | `2` | `true` / `true` | `Treasury` (семейное казначейство) | Основная расчётная денежная единица семьи (`100 urub = 1.00 ₽`, точность до копейки) |
-| `ubonus` (`bonus`) | `BONUS` (`TokenIDFromSymbol("BONUS") = "ubonus"`) | `0` | `true` / `true` | `Treasury` (семейное казначейство) | Детские мотивационные бонусные баллы за выполнение заданий (целые единицы) |
+| `uusd` (`usd`) | `USD` (`TokenIDFromSymbol("USD") = "uusd"`) | `2` | `true` / `true` | `Treasury` (семейное казначейство) | Валютный счёт в долларах США (`100 uusd = 1.00 $`, точность до цента) |
+| `ueur` (`eur`) | `EUR` (`TokenIDFromSymbol("EUR") = "ueur"`) | `2` | `true` / `true` | `Treasury` (семейное казначейство) | Валютный счёт в евро (`100 ueur = 1.00 €`, точность до цента) |
+| `ubonus` (`bonus`) | `BONUS` (`TokenIDFromSymbol("BONUS") = "ubonus"`) | `0` | `true` / `true` | `Treasury` (семейное казначейство) | Детские мотивационные бонусные баллы за задания и прямое поощрение с поводами (целые единицы) |
+
+На пустом узле валюты не предсоздаются скрыто при старте: администратор («Центробанк») добавляет и выпускает нужные валюты через UI кабинета (`POST /api/v1/treasury/currencies`). Поскольку `x/token` требует `totalSupply >= 1` при `MsgCreateToken`, регистрация валюты с нулевым начальным выпуском (`initial_supply == 0`) выполняется атомарной транзакцией `[MsgCreateToken(treasury, ..., 1), MsgBurn(treasury, tokenID, 1)]` (итоговый `TotalSupply == 0`). Явное списание/сжигание (`POST /api/v1/treasury/burn`) атомарно переводит сумму со счёта инициатора на `treasury` (если инициатор != `treasury`) и вызывает `MsgBurn` с уменьшением `TotalSupply` в `x/bank`. Внешние траты (`RecordExpense`, `POST /api/v1/txs/expense`) поддерживают любую выпущенную денежную валюту (`urub`, `uusd`, `ueur`) с сохранением проверки дневного лимита ребёнка `daily_limit_urub` для `urub`.
 
 Дополнительно без доработки узла доступны встроенные модули репозитория:
 - `x/nft` (`proto/firmachain/nft/tx.proto`) — выпуск памятных непередаваемых/коллекционных бейджей достижений ребёнка (`MsgMint` с метаданными достижения);
@@ -163,21 +167,22 @@ erDiagram
         int height "Высота блока"
         text block_hash "Хэш блока для сверки"
         int block_time_utc "Unix timestamp блока (сек)"
-        text op_kind "transfer | task_reward | bonus_convert | vault_deposit | vault_withdraw | interest_payout"
+        text op_kind "currency_create | emission | burn | transfer | expense | bonus_reward | task_reward | rate_update | bonus_convert | vault_deposit | vault_withdraw | interest_payout"
         text sender_addr "firma1... отправителя"
         text recipient_addr "firma1... получателя"
-        text denom "urub | ubonus"
+        text denom "urub | uusd | ueur | ubonus"
         text amount_raw "Целое число базовых единиц (строка десятичных цифр)"
-        text onchain_memo "Исходный tx.body.memo (неизменяемый)"
+        text onchain_memo "Исходный tx.body.memo или доменный повод (неизменяемый)"
     }
 
     TX_ANNOTATIONS {
         text tx_hash PK "FK -> TX_LEDGER.tx_hash"
         int msg_index PK "FK -> TX_LEDGER.msg_index"
+        int event_index PK "FK -> TX_LEDGER.event_index (по умолчанию 0)"
         text category_id "FK -> CATEGORIES.category_id (nullable)"
-        text comment "Редактируемый комментарий"
+        text comment "Редактируемый комментарий / подпись"
         text tags_json "JSON-массив тегов"
-        text updated_by_addr "Кто последний обновил"
+        text updated_by_addr "Кто последний подписал/обновил"
         int updated_at_utc "Unix timestamp правки"
         int version "Версия для оптимистической блокировки"
     }
@@ -186,6 +191,7 @@ erDiagram
         int audit_id PK "Autoincrement"
         text tx_hash "SHA-256 транзакции"
         int msg_index "Индекс сообщения"
+        int event_index "Индекс события"
         text prev_category_id "Прежняя категория"
         text new_category_id "Новая категория"
         text prev_comment "Прежний комментарий"
@@ -211,9 +217,10 @@ erDiagram
 
 1. **Точная арифметика сумм (`amount_raw`):**
    - Все суммы в API и SQLite передаются десятичными строками базовых единиц (`urub`, `ubonus`), а для SQL-агрегации семейных бюджетов (`decimal = 2`, суммы заведомо ниже `9 * 10^16` копеек = 900 трлн ₽) в SQLite при чтении приводятся к `INTEGER` (64-бит со знаком) без единого преобразования в `FLOAT`/`REAL` (аналогично инварианту `BigInt` в `e2e/docker/explorer/app.js`).
-2. **Конкурентное редактирование комментариев и категорий:**
-   - Любой член семьи может добавить или изменить категорию и комментарий к транзакции через `PUT /api/v1/txs/{tx_hash}/{msg_index}/annotation` с полем `expected_version`.
-   - Запрос выполняется как `UPDATE tx_annotations SET ..., version = version + 1 WHERE tx_hash = ? AND msg_index = ? AND version = ?` в одной SQLite-транзакции с записью в `tx_annotation_audit`. При несовпадении `expected_version` возвращается `HTTP 409 Conflict` с актуальной записью — тихая перезапись чужого комментария исключена.
+2. **Конкурентное редактирование комментариев (подписей) и категорий:**
+   - Любой член семьи может добавить или изменить категорию и подпись/комментарий к **каждой** операции в ленте через `PUT /api/v1/txs/{tx_hash}/{msg_index}/{event_index}/annotation` (сохранена обратная совместимость `PUT /api/v1/txs/{tx_hash}/{msg_index}/annotation` с `event_index = 0`) с полем `expected_version`.
+   - Первичный ключ `(tx_hash, msg_index, event_index)` исключает коллизии аннотаций при наличии нескольких индексируемых событий в одной транзакции.
+   - Запрос выполняется как `UPDATE tx_annotations SET ..., version = version + 1 WHERE tx_hash = ? AND msg_index = ? AND event_index = ? AND version = ?` в одной SQLite-транзакции с записью в `tx_annotation_audit`. При несовпадении `expected_version` возвращается `HTTP 409 Conflict` с актуальной записью — тихая перезапись чужой подписи исключена.
    - Пустой комментарий и `null` нормализуются единообразно до `""`, отсутствие категории — `category_id = NULL` (в отчётах отображается группой «Без категории»).
 3. **Аналитические отчёты трат за неделю / месяц / год (свои и родных):**
    - Границы календарных периодов (`week` — Пн 00:00:00 .. Вс 23:59:59, `month` — 1-е число .. конец месяца, `year` — 1 января .. 31 декабря) вычисляются в настроенном локальном часовом поясе семьи (например, `Europe/Moscow`) и переводятся в полуинтервал UTC `[from_utc, to_utc)` по индексу `tx_ledger(block_time_utc, sender_addr)`.
@@ -375,11 +382,12 @@ sequenceDiagram
     Wasm-->>Child: Тело вклада + набежавшие календарные % + прогресс к цели
 ```
 
-### 4.3. Правила конвертации `ubonus → urub` и копилки
+### 4.3. Прямое начисление бонусов, мультивалютные курсы и конвертация `ubonus → валюта`
 
-- **Курс конвертации (`ConversionRate`):** задаётся родителями как рациональная дробь `urub_per_bonus_num / bonus_den` (например, `1000 / 1`: `1 ubonus = 10.00 ₽`) и минимальный объём обмена `min_convert_ubonus`.
-- **Обработка неделимого остатка при дробном курсе:** если $B$ не делится нацело на `bonus_den`, конвертируется максимальное кратное $B_{\text{used}} = \lfloor B / \text{bonus\_den} \rfloor \times \text{bonus\_den}$, сжигается ровно $B_{\text{used}}$ `ubonus`, а сдача $B - B_{\text{used}}$ возвращается ребёнку в той же транзакции (`BankMsg::Send`), чтобы ни один бонус не сгорал без денежного эквивалента.
-- **Прямое зачисление в копилку:** при указании `auto_deposit_vault_id: Some(vault_id)` сконвертированные `urub` сразу пополняют тело детской копилки за одну транзакцию (с предварительным `checkpoint_accrual`); без параметра сумма поступает на свободный кошелёк ребёнка `firma1...` в `x/bank`.
+- **Прямое начисление бонусов с поводами (`AwardBonus`, только `Parent`, `POST /api/v1/bonuses/award`):** помимо контура заданий (`CreateTask` → `ApproveTask`, который теперь также фиксирует `title` в событии `wasm-task_approved`), родитель может напрямую начислить `ubonus` ребёнку с обязательным указанием повода (например, «Хорошее поведение», «Мытьё посуды»). Контракт списывает `amount_ubonus` из `bonus_emission_pool_ubonus`, отправляет `ubonus` ребёнку через `BankMsg::Send` и эмитит событие `wasm-bonus_awarded` (`child`, `sender`, `amount_ubonus`, `reason`).
+- **Редактируемые курсы конвертации и резервы выкупа по валютам (`SetCurrencyConversionRate`, `PUT /api/v1/bonuses/rate`, `QueryMsg::CurrencyConversion`):** курсы `CONVERSION_RATES[denom] = { amount_per_bonus_num, bonus_den, min_convert_ubonus }` и резервы выкупа `REDEMPTION_RESERVES[denom]` хранятся в `family-core` для каждой поддерживаемой денежной валюты (`urub`, `uusd`, `ueur`) при полной обратной совместимости `SetConversionRate` и `Config` для `urub`. Изменение курса эмитит событие `wasm-conversion_rate_updated` с `denom`, параметрами курса и попадает в ленту транзакций (`op_kind = "rate_update"`).
+- **Конвертация `ConvertBonus { target_denom, auto_deposit_vault_id, min_block_time }` (`POST /api/v1/bonuses/convert`):** сжигает `ubonus` (`BankMsg::Burn`) и выплачивает выбранную валюту `target_denom` (по умолчанию `urub`) из соответствующего резерва выкупа; при неделимом остатке по `bonus_den` сдача $B - B_{\text{used}}$ возвращается ребёнку в той же транзакции (`BankMsg::Send`).
+- **Прямое зачисление в копилку:** при указании `auto_deposit_vault_id: Some(vault_id)` (для `target_denom == urub`) сконвертированные `urub` сразу пополняют тело детской копилки за одну транзакцию (с предварительным `checkpoint_accrual`); без параметра сумма поступает на свободный кошелёк ребёнка `firma1...` в `x/bank`.
 - **Политики снятия из детской копилки (`WithdrawalPolicy`):**
   - `Flexible` — ребёнок может вывести любую часть `principal + accrued_unpaid` на свой счёт `urub` в любой момент;
   - `GoalLocked { target_urub, unlock_ts }` — самостоятельный вывод открывается ребёнку автоматически, как только `principal + accrued_unpaid >= target_urub` либо `env.block.time.seconds() >= unlock_ts`; до этого момента досрочное снятие возможно только после транзакции родителя `ApproveEarlyWithdrawal { vault_id }`.

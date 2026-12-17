@@ -88,8 +88,17 @@ pub struct SavingsVault {
     pub closed: bool,
 }
 
+#[cw_serde]
+pub struct ConversionRateConfig {
+    pub amount_per_bonus_num: u128,
+    pub bonus_den: u128,
+    pub min_convert_ubonus: Uint128,
+}
+
 pub const CONFIG: Item<Config> = Item::new("config");
 pub const ROLES: Map<&Addr, Role> = Map::new("roles");
 pub const CHILD_POLICIES: Map<&Addr, ChildSpendPolicy> = Map::new("child_policies");
 pub const TASKS: Map<u64, Task> = Map::new("tasks");
 pub const VAULTS: Map<u64, SavingsVault> = Map::new("vaults");
+pub const CONVERSION_RATES: Map<&str, ConversionRateConfig> = Map::new("conversion_rates");
+pub const REDEMPTION_RESERVES: Map<&str, Uint128> = Map::new("redemption_reserves");

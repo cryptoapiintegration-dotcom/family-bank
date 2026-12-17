@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,12 +67,25 @@ type BlockResults struct {
 	TxResults []BlockTxResult
 }
 
+type TokenInfo struct {
+	TokenID     string `json:"token_id"`
+	Name        string `json:"name"`
+	Symbol      string `json:"symbol"`
+	Decimal     uint64 `json:"decimal"`
+	Mintable    bool   `json:"mintable"`
+	Burnable    bool   `json:"burnable"`
+	Owner       string `json:"owner"`
+	TotalSupply int64  `json:"total_supply"`
+}
+
 type ChainClient interface {
 	Status(ctx context.Context) (*NodeStatus, error)
 	Balances(ctx context.Context, addr string) (map[string]int64, error)
 	TotalSupply(ctx context.Context, denom string) (int64, error)
 	TokenExists(ctx context.Context, tokenID string) (bool, error)
+	ListTokens(ctx context.Context) ([]TokenInfo, error)
 	BroadcastMsgs(ctx context.Context, priv *secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error)
+	BroadcastMultiSignerMsgs(ctx context.Context, signers []*secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error)
 	SmartQuery(ctx context.Context, contractAddr string, queryObj any, out any) error
 	GetBlock(ctx context.Context, height int64) (*BlockData, error)
 	GetBlockResults(ctx context.Context, height int64) (*BlockResults, error)
@@ -218,6 +232,58 @@ func (c *HTTPChainClient) TokenExists(ctx context.Context, tokenID string) (bool
 	return false, fmt.Errorf("token check %s returned status %d: %s", tokenID, resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
+func parseFlexibleUint64(raw json.RawMessage) uint64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var u uint64
+	if err := json.Unmarshal(raw, &u); err == nil {
+		return u
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if parsed, pErr := strconv.ParseUint(strings.TrimSpace(s), 10, 64); pErr == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func (c *HTTPChainClient) ListTokens(ctx context.Context) ([]TokenInfo, error) {
+	var raw struct {
+		TokenData []struct {
+			TokenID  string          `json:"tokenID"`
+			Name     string          `json:"name"`
+			Symbol   string          `json:"symbol"`
+			Decimal  json.RawMessage `json:"decimal"`
+			Mintable bool            `json:"mintable"`
+			Burnable bool            `json:"burnable"`
+			Owner    string          `json:"owner"`
+		} `json:"tokenData"`
+	}
+	if err := c.getJSON(ctx, c.restURL+"/firmachain/firmachain/token/tokenData?pagination.limit=200", &raw); err != nil {
+		return nil, err
+	}
+	out := make([]TokenInfo, 0, len(raw.TokenData))
+	for _, td := range raw.TokenData {
+		supply, err := c.TotalSupply(ctx, td.TokenID)
+		if err != nil {
+			return nil, fmt.Errorf("supply for %s: %w", td.TokenID, err)
+		}
+		out = append(out, TokenInfo{
+			TokenID:     td.TokenID,
+			Name:        td.Name,
+			Symbol:      td.Symbol,
+			Decimal:     parseFlexibleUint64(td.Decimal),
+			Mintable:    td.Mintable,
+			Burnable:    td.Burnable,
+			Owner:       td.Owner,
+			TotalSupply: supply,
+		})
+	}
+	return out, nil
+}
+
 func (c *HTTPChainClient) getAccountNumbers(ctx context.Context, addr string) (accNum uint64, seq uint64, err error) {
 	var raw struct {
 		Account struct {
@@ -251,14 +317,66 @@ func (c *HTTPChainClient) BroadcastMsgs(ctx context.Context, priv *secp256k1.Pri
 	if priv == nil {
 		return nil, errors.New("nil private key")
 	}
-	InitBech32Config()
-	addr := sdk.AccAddress(priv.PubKey().Address()).String()
-	unlock := c.lockAddr(addr)
-	defer unlock()
+	return c.BroadcastMultiSignerMsgs(ctx, []*secp256k1.PrivKey{priv}, memo, msgs...)
+}
 
-	accNum, seq, err := c.getAccountNumbers(ctx, addr)
-	if err != nil {
-		return nil, fmt.Errorf("query account %s: %w", addr, err)
+func (c *HTTPChainClient) BroadcastMultiSignerMsgs(ctx context.Context, signers []*secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error) {
+	if len(signers) == 0 {
+		return nil, errors.New("no signers provided")
+	}
+	InitBech32Config()
+
+	type uniqueSigner struct {
+		priv *secp256k1.PrivKey
+		addr string
+	}
+	seen := make(map[string]struct{}, len(signers))
+	ordered := make([]uniqueSigner, 0, len(signers))
+	lockOrder := make([]string, 0, len(signers))
+	for _, priv := range signers {
+		if priv == nil {
+			return nil, errors.New("nil private key")
+		}
+		addr := sdk.AccAddress(priv.PubKey().Address()).String()
+		if _, ok := seen[addr]; ok {
+			continue
+		}
+		seen[addr] = struct{}{}
+		ordered = append(ordered, uniqueSigner{priv: priv, addr: addr})
+		lockOrder = append(lockOrder, addr)
+	}
+	sort.Strings(lockOrder)
+	unlocks := make([]func(), 0, len(lockOrder))
+	for _, addr := range lockOrder {
+		unlocks = append(unlocks, c.lockAddr(addr))
+	}
+	defer func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+	}()
+
+	accNums := make([]uint64, len(ordered))
+	signerInfos := make([]*txtypes.SignerInfo, 0, len(ordered))
+	for i, s := range ordered {
+		accNum, seq, err := c.getAccountNumbers(ctx, s.addr)
+		if err != nil {
+			return nil, fmt.Errorf("query account %s: %w", s.addr, err)
+		}
+		accNums[i] = accNum
+		pubAny, err := codectypes.NewAnyWithValue(s.priv.PubKey())
+		if err != nil {
+			return nil, fmt.Errorf("pack pubkey: %w", err)
+		}
+		signerInfos = append(signerInfos, &txtypes.SignerInfo{
+			PublicKey: pubAny,
+			ModeInfo: &txtypes.ModeInfo{
+				Sum: &txtypes.ModeInfo_Single_{
+					Single: &txtypes.ModeInfo_Single{Mode: signing.SignMode_SIGN_MODE_DIRECT},
+				},
+			},
+			Sequence: seq,
+		})
 	}
 
 	anyMsgs := make([]*codectypes.Any, 0, len(msgs))
@@ -287,23 +405,8 @@ func (c *HTTPChainClient) BroadcastMsgs(ctx context.Context, priv *secp256k1.Pri
 		return nil, fmt.Errorf("marshal tx body: %w", err)
 	}
 
-	pubAny, err := codectypes.NewAnyWithValue(priv.PubKey())
-	if err != nil {
-		return nil, fmt.Errorf("pack pubkey: %w", err)
-	}
-
 	authInfo := &txtypes.AuthInfo{
-		SignerInfos: []*txtypes.SignerInfo{
-			{
-				PublicKey: pubAny,
-				ModeInfo: &txtypes.ModeInfo{
-					Sum: &txtypes.ModeInfo_Single_{
-						Single: &txtypes.ModeInfo_Single{Mode: signing.SignMode_SIGN_MODE_DIRECT},
-					},
-				},
-				Sequence: seq,
-			},
-		},
+		SignerInfos: signerInfos,
 		Fee: &txtypes.Fee{
 			Amount:   sdk.NewCoins(),
 			GasLimit: gasLimit,
@@ -314,26 +417,29 @@ func (c *HTTPChainClient) BroadcastMsgs(ctx context.Context, priv *secp256k1.Pri
 		return nil, fmt.Errorf("marshal auth info: %w", err)
 	}
 
-	signDoc := &txtypes.SignDoc{
-		BodyBytes:     bodyBytes,
-		AuthInfoBytes: authInfoBytes,
-		ChainId:       c.chainID,
-		AccountNumber: accNum,
-	}
-	signBytes, err := gogoproto.Marshal(signDoc)
-	if err != nil {
-		return nil, fmt.Errorf("marshal sign doc: %w", err)
-	}
-
-	sig, err := priv.Sign(signBytes)
-	if err != nil {
-		return nil, fmt.Errorf("sign tx: %w", err)
+	sigs := make([][]byte, 0, len(ordered))
+	for i, s := range ordered {
+		signDoc := &txtypes.SignDoc{
+			BodyBytes:     bodyBytes,
+			AuthInfoBytes: authInfoBytes,
+			ChainId:       c.chainID,
+			AccountNumber: accNums[i],
+		}
+		signBytes, err := gogoproto.Marshal(signDoc)
+		if err != nil {
+			return nil, fmt.Errorf("marshal sign doc: %w", err)
+		}
+		sig, err := s.priv.Sign(signBytes)
+		if err != nil {
+			return nil, fmt.Errorf("sign tx: %w", err)
+		}
+		sigs = append(sigs, sig)
 	}
 
 	txRaw := &txtypes.TxRaw{
 		BodyBytes:     bodyBytes,
 		AuthInfoBytes: authInfoBytes,
-		Signatures:    [][]byte{sig},
+		Signatures:    sigs,
 	}
 	txBytes, err := gogoproto.Marshal(txRaw)
 	if err != nil {
@@ -568,5 +674,6 @@ var (
 	_ sdk.Msg = (*banktypes.MsgSend)(nil)
 	_ sdk.Msg = (*tokentypes.MsgCreateToken)(nil)
 	_ sdk.Msg = (*tokentypes.MsgMint)(nil)
+	_ sdk.Msg = (*tokentypes.MsgBurn)(nil)
 	_ sdk.Msg = (*wasmtypes.MsgExecuteContract)(nil)
 )

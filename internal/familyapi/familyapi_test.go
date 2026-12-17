@@ -20,7 +20,10 @@ type mockChainClient struct {
 	balances       map[string]map[string]int64
 	balancesErr    error
 	supply         map[string]int64
+	tokens         map[string]TokenInfo
 	broadcastCount int
+	lastMemo       string
+	lastMsgs       []sdk.Msg
 }
 
 func newMockChain() *mockChainClient {
@@ -55,12 +58,36 @@ func (m *mockChainClient) TotalSupply(ctx context.Context, denom string) (int64,
 }
 
 func (m *mockChainClient) TokenExists(ctx context.Context, tokenID string) (bool, error) {
+	if m.tokens != nil {
+		_, ok := m.tokens[tokenID]
+		return ok, nil
+	}
 	return true, nil
 }
 
+func (m *mockChainClient) ListTokens(ctx context.Context) ([]TokenInfo, error) {
+	if m.tokens == nil {
+		return []TokenInfo{
+			{TokenID: DefaultRubDenom, Name: "Family Ruble", Symbol: "RUB", Decimal: 2, Mintable: true, Burnable: true, TotalSupply: m.supply[DefaultRubDenom]},
+		}, nil
+	}
+	out := make([]TokenInfo, 0, len(m.tokens))
+	for _, t := range m.tokens {
+		t.TotalSupply = m.supply[t.TokenID]
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 func (m *mockChainClient) BroadcastMsgs(ctx context.Context, priv *secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error) {
+	return m.BroadcastMultiSignerMsgs(ctx, []*secp256k1.PrivKey{priv}, memo, msgs...)
+}
+
+func (m *mockChainClient) BroadcastMultiSignerMsgs(ctx context.Context, signers []*secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error) {
 	m.broadcastCount++
 	m.height++
+	m.lastMemo = memo
+	m.lastMsgs = msgs
 	return &TxResult{
 		TxHash: "TXHASH" + string(rune('A'+m.broadcastCount)),
 		Height: m.height,
@@ -530,5 +557,222 @@ func TestInviteAtomicReservationAndChainErrorPropagation(t *testing.T) {
 	recDash := doJSONReq(t, h, http.MethodGet, "/api/v1/dashboard", setupResp.Token, nil)
 	if recDash.Code != http.StatusBadGateway {
 		t.Fatalf("expected 502 on chain failure, got %d: %s", recDash.Code, recDash.Body.String())
+	}
+}
+
+
+func TestClassifyEventsMulticurrencyAndAllOps(t *testing.T) {
+	// 1. CreateToken with technical 1-unit burn -> single currency_create with amount 0
+	createEvs := []TxEvent{
+		{Type: "message", Attributes: map[string]string{"Owner": "firma1treasury", "TokenID": "uusd", "TokenName": "US Dollar", "TokenSymbol": "USD"}},
+		{Type: "message", Attributes: map[string]string{"Owner": "firma1treasury", "TokenID": "uusd", "BurnAmount": "1"}},
+	}
+	resCreate := classifyEvents("TXCREATE", 10, "H10", 1700000000, "", createEvs)
+	if len(resCreate) != 1 || resCreate[0].OpKind != "currency_create" || resCreate[0].Denom != "uusd" || resCreate[0].AmountRaw != "0" {
+		t.Fatalf("unexpected create classification: %+v", resCreate)
+	}
+
+	// 2. MsgMint resolves real recipient from transfer event (not Owner=treasury)
+	mintEvs := []TxEvent{
+		{Type: "transfer", Attributes: map[string]string{"sender": "firma1tokenmod", "recipient": "firma1admin", "amount": "50000uusd"}},
+		{Type: "message", Attributes: map[string]string{"Owner": "firma1treasury", "TokenID": "uusd", "MintAmount": "50000"}},
+	}
+	resMint := classifyEvents("TXMINT", 11, "H11", 1700000001, "mint usd", mintEvs)
+	if len(resMint) != 1 || resMint[0].OpKind != "emission" || resMint[0].RecipientAddr != "firma1admin" || resMint[0].Denom != "uusd" {
+		t.Fatalf("unexpected mint classification: %+v", resMint)
+	}
+
+	// 3. MsgBurn with pre-transfer resolves real sender
+	burnEvs := []TxEvent{
+		{Type: "transfer", Attributes: map[string]string{"sender": "firma1admin", "recipient": "firma1treasury", "amount": "1000uusd"}},
+		{Type: "message", Attributes: map[string]string{"Owner": "firma1treasury", "TokenID": "uusd", "BurnAmount": "1000"}},
+	}
+	resBurn := classifyEvents("TXBURN", 12, "H12", 1700000002, "burn usd", burnEvs)
+	if len(resBurn) != 1 || resBurn[0].OpKind != "burn" || resBurn[0].SenderAddr != "firma1admin" || resBurn[0].Denom != "uusd" {
+		t.Fatalf("unexpected burn classification: %+v", resBurn)
+	}
+
+	// 4. wasm-bonus_awarded, wasm-conversion_rate_updated, wasm-bonus_converted
+	domainEvs := []TxEvent{
+		{Type: "wasm-bonus_awarded", Attributes: map[string]string{"sender": "firma1parent", "child": "firma1child", "amount_ubonus": "25", "reason": "Мытьё посуды"}},
+		{Type: "wasm-conversion_rate_updated", Attributes: map[string]string{"_contract_address": "firma1contract", "denom": "uusd", "amount_per_bonus_num": "200", "bonus_den": "1", "min_convert_ubonus": "1"}},
+		{Type: "wasm-bonus_converted", Attributes: map[string]string{"sender": "firma1child", "bonus_burned": "10", "target_denom": "uusd", "amount_out": "2000"}},
+	}
+	resDom := classifyEvents("TXDOM", 13, "H13", 1700000003, "", domainEvs)
+	if len(resDom) != 3 {
+		t.Fatalf("expected 3 domain entries, got %d: %+v", len(resDom), resDom)
+	}
+	if resDom[0].OpKind != "bonus_reward" || resDom[0].OnchainMemo != "Мытьё посуды" {
+		t.Fatalf("unexpected bonus_reward: %+v", resDom[0])
+	}
+	if resDom[1].OpKind != "rate_update" || resDom[1].Denom != "uusd" || resDom[1].AmountRaw != "200" {
+		t.Fatalf("unexpected rate_update: %+v", resDom[1])
+	}
+	if resDom[2].OpKind != "bonus_convert" || resDom[2].Denom != "uusd" || resDom[2].AmountRaw != "2000" {
+		t.Fatalf("unexpected bonus_convert: %+v", resDom[2])
+	}
+
+	// 5. Multicurrency transfer (uusd/ueur pass, ufct skipped)
+	trEvs := []TxEvent{
+		{Type: "transfer", Attributes: map[string]string{"sender": "firma1a", "recipient": "firma1b", "amount": "1ufct,2500uusd,1500ueur"}},
+	}
+	resTr := classifyEvents("TXTR", 14, "H14", 1700000004, "multi", trEvs)
+	if len(resTr) != 2 || resTr[0].Denom != "uusd" || resTr[1].Denom != "ueur" {
+		t.Fatalf("unexpected multicurrency transfer: %+v", resTr)
+	}
+}
+
+func TestAnnotationEventIndexIsolation(t *testing.T) {
+	srv, store, _ := newTestServer(t, nil)
+	h := srv.Handler()
+	ctx := context.Background()
+
+	rec := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/setup", "", map[string]any{
+		"bank_name":    "Тест",
+		"display_name": "Админ",
+		"login":        "admin",
+		"password":     "password123",
+	})
+	var setupResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &setupResp)
+
+	if err := store.InsertLedgerEntries(ctx, []TxLedgerEntry{
+		{TxHash: "TXMULTI", MsgIndex: 0, EventIndex: 0, Height: 20, BlockHash: "B20", BlockTimeUTC: 1700000020, OpKind: "transfer", SenderAddr: "a", RecipientAddr: "b", Denom: "urub", AmountRaw: "100"},
+		{TxHash: "TXMULTI", MsgIndex: 0, EventIndex: 1, Height: 20, BlockHash: "B20", BlockTimeUTC: 1700000020, OpKind: "transfer", SenderAddr: "a", RecipientAddr: "c", Denom: "uusd", AmountRaw: "200"},
+	}, 20, "B20"); err != nil {
+		t.Fatalf("InsertLedgerEntries: %v", err)
+	}
+
+	r0 := doJSONReq(t, h, http.MethodPut, "/api/v1/txs/TXMULTI/0/0/annotation", setupResp.Token, map[string]any{
+		"category_id":      "internal",
+		"comment":          "Подпись 0",
+		"expected_version": 0,
+	})
+	if r0.Code != http.StatusOK {
+		t.Fatalf("event 0 annotation failed: %d %s", r0.Code, r0.Body.String())
+	}
+
+	r1 := doJSONReq(t, h, http.MethodPut, "/api/v1/txs/TXMULTI/0/1/annotation", setupResp.Token, map[string]any{
+		"category_id":      "internal",
+		"comment":          "Подпись 1",
+		"expected_version": 0,
+	})
+	if r1.Code != http.StatusOK {
+		t.Fatalf("event 1 annotation failed: %d %s", r1.Code, r1.Body.String())
+	}
+
+	// Stale version on event 1 returns 409 without touching event 0
+	rConflict := doJSONReq(t, h, http.MethodPut, "/api/v1/txs/TXMULTI/0/1/annotation", setupResp.Token, map[string]any{
+		"category_id":      "internal",
+		"comment":          "Stale",
+		"expected_version": 0,
+	})
+	if rConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on stale event 1, got %d", rConflict.Code)
+	}
+
+	entries, err := store.ListLedger(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListLedger: %v", err)
+	}
+	found0, found1 := false, false
+	for _, e := range entries {
+		if e.TxHash == "TXMULTI" && e.EventIndex == 0 && e.Comment == "Подпись 0" {
+			found0 = true
+		}
+		if e.TxHash == "TXMULTI" && e.EventIndex == 1 && e.Comment == "Подпись 1" {
+			found1 = true
+		}
+	}
+	if !found0 || !found1 {
+		t.Fatalf("expected independent annotations for event 0 and 1, got %+v", entries)
+	}
+}
+
+func TestMulticurrencyAndBonusEndpoints(t *testing.T) {
+	srv, _, chain := newTestServer(t, nil)
+	chain.tokens = map[string]TokenInfo{}
+	h := srv.Handler()
+
+	rec := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/setup", "", map[string]any{
+		"bank_name":    "Мультивалютный банк",
+		"display_name": "Алексей",
+		"login":        "admin",
+		"password":     "password123",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var setupResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &setupResp)
+
+	// Create USD with initial_supply=0 -> sends 2 msgs (CreateToken + Burn)
+	recCur := doJSONReq(t, h, http.MethodPost, "/api/v1/treasury/currencies", setupResp.Token, map[string]any{
+		"denom":          "uusd",
+		"initial_supply": 0,
+	})
+	if recCur.Code != http.StatusCreated {
+		t.Fatalf("create currency uusd failed: %d %s", recCur.Code, recCur.Body.String())
+	}
+	if len(chain.lastMsgs) != 2 {
+		t.Fatalf("expected 2 msgs for zero-supply create (CreateToken+Burn), got %d", len(chain.lastMsgs))
+	}
+	chain.tokens["uusd"] = TokenInfo{TokenID: "uusd", Symbol: "USD", Name: "US Dollar", Decimal: 2, Mintable: true, Burnable: true}
+	chain.tokens["ubonus"] = TokenInfo{TokenID: "ubonus", Symbol: "BONUS", Name: "Family Bonus", Decimal: 0, Mintable: true, Burnable: true}
+
+	// Mint USD
+	recMint := doJSONReq(t, h, http.MethodPost, "/api/v1/treasury/mint", setupResp.Token, map[string]any{
+		"denom":  "uusd",
+		"amount": 50000,
+	})
+	if recMint.Code != http.StatusOK {
+		t.Fatalf("mint uusd failed: %d %s", recMint.Code, recMint.Body.String())
+	}
+
+	// Burn USD
+	recBurn := doJSONReq(t, h, http.MethodPost, "/api/v1/treasury/burn", setupResp.Token, map[string]any{
+		"denom":  "uusd",
+		"amount": 10000,
+	})
+	if recBurn.Code != http.StatusOK {
+		t.Fatalf("burn uusd failed: %d %s", recBurn.Code, recBurn.Body.String())
+	}
+	if len(chain.lastMsgs) != 2 {
+		t.Fatalf("expected 2 atomic msgs for admin burn (MsgSend+MsgBurn), got %d", len(chain.lastMsgs))
+	}
+
+	// Create child & award bonus with reason
+	recChild := doJSONReq(t, h, http.MethodPost, "/api/v1/family/members", setupResp.Token, map[string]any{
+		"display_name": "Дима",
+		"role":         "child",
+		"pin":          "2468",
+	})
+	var childResp struct {
+		Member User `json:"member"`
+	}
+	_ = json.Unmarshal(recChild.Body.Bytes(), &childResp)
+
+	recAward := doJSONReq(t, h, http.MethodPost, "/api/v1/bonuses/award", setupResp.Token, map[string]any{
+		"child_id":      childResp.Member.ID,
+		"amount_ubonus": 20,
+		"reason":        "Хорошее поведение",
+	})
+	if recAward.Code != http.StatusOK {
+		t.Fatalf("award bonus failed: %d %s", recAward.Code, recAward.Body.String())
+	}
+
+	// Update USD conversion rate
+	recRate := doJSONReq(t, h, http.MethodPut, "/api/v1/bonuses/rate", setupResp.Token, map[string]any{
+		"denom":                "uusd",
+		"amount_per_bonus_num": 200,
+		"bonus_den":            1,
+		"min_convert_ubonus":   1,
+	})
+	if recRate.Code != http.StatusOK {
+		t.Fatalf("update bonus rate failed: %d %s", recRate.Code, recRate.Body.String())
 	}
 }

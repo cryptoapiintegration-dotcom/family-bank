@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"cosmossdk.io/math"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 
@@ -76,10 +78,19 @@ type VaultPreview struct {
 	NewRemainderNum      string `json:"new_remainder_num"`
 }
 
+type CurrencyConversionEntry struct {
+	Denom             string `json:"denom"`
+	AmountPerBonusNum uint64 `json:"amount_per_bonus_num"`
+	BonusDen          uint64 `json:"bonus_den"`
+	MinConvertUbonus  string `json:"min_convert_ubonus"`
+	RedemptionReserve string `json:"redemption_reserve"`
+}
+
 type MemberWithBalances struct {
 	User
-	RubBalance   int64 `json:"rub_balance_urub"`
-	BonusBalance int64 `json:"bonus_balance_ubonus"`
+	RubBalance   int64            `json:"rub_balance_urub"`
+	BonusBalance int64            `json:"bonus_balance_ubonus"`
+	Balances     map[string]int64 `json:"balances"`
 }
 
 type VaultWithPreview struct {
@@ -105,6 +116,38 @@ func (s *Server) queryContractConfig(ctx context.Context) (*ContractConfigView, 
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (s *Server) queryCurrencyConversion(ctx context.Context, cfgView *ContractConfigView) ([]CurrencyConversionEntry, error) {
+	if s.boot.ContractAddr == "" {
+		return []CurrencyConversionEntry{
+			{
+				Denom:             DefaultRubDenom,
+				AmountPerBonusNum: cfgView.UrubPerBonusNum,
+				BonusDen:          cfgView.BonusDen,
+				MinConvertUbonus:  cfgView.MinConvertUbonus,
+				RedemptionReserve: cfgView.BonusRedemptionReserveUrub,
+			},
+		}, nil
+	}
+	var out struct {
+		Currencies []CurrencyConversionEntry `json:"currencies"`
+	}
+	if err := s.chain.SmartQuery(ctx, s.boot.ContractAddr, map[string]any{"currency_conversion": map[string]any{}}, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Currencies) == 0 && cfgView != nil {
+		return []CurrencyConversionEntry{
+			{
+				Denom:             DefaultRubDenom,
+				AmountPerBonusNum: cfgView.UrubPerBonusNum,
+				BonusDen:          cfgView.BonusDen,
+				MinConvertUbonus:  cfgView.MinConvertUbonus,
+				RedemptionReserve: cfgView.BonusRedemptionReserveUrub,
+			},
+		}, nil
+	}
+	return out.Currencies, nil
 }
 
 func (s *Server) queryTasks(ctx context.Context) ([]ContractTask, error) {
@@ -167,10 +210,17 @@ func (s *Server) listMembersWithBalances(ctx context.Context) ([]MemberWithBalan
 		rub := bals[DefaultRubDenom]
 		bonus := bals[DefaultBonusDenom]
 		grandTotal += rub
+		filtered := make(map[string]int64, len(bals))
+		for d, v := range bals {
+			if d != "" && d != "ufct" {
+				filtered[d] = v
+			}
+		}
 		out = append(out, MemberWithBalances{
 			User:         u,
 			RubBalance:   rub,
 			BonusBalance: bonus,
+			Balances:     filtered,
 		})
 	}
 	return out, grandTotal, nil
@@ -198,6 +248,16 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	cfgView, err := s.queryContractConfig(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "contract config: "+err.Error())
+		return
+	}
+	convRates, err := s.queryCurrencyConversion(ctx, cfgView)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "currency conversion rates: "+err.Error())
+		return
+	}
+	currencies, err := s.chain.ListTokens(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "list currencies: "+err.Error())
 		return
 	}
 	tasks, err := s.queryTasks(ctx)
@@ -245,6 +305,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"total_supply_urub": totalSupply,
 		"contract_addr":     s.boot.ContractAddr,
 		"contract_config":   cfgView,
+		"currencies":        currencies,
+		"conversion_rates":  convRates,
 		"node":              st,
 		"members":           members,
 		"invites":           invites,
@@ -447,11 +509,124 @@ func (s *Server) handleUpdateDailyLimit(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "daily_limit_urub": req.DailyLimitUrub})
 }
 
+func (s *Server) handleListCurrencies(w http.ResponseWriter, r *http.Request) {
+	tokens, err := s.chain.ListTokens(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "list currencies: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"currencies": tokens})
+}
+
+func (s *Server) handleCreateCurrency(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	var req struct {
+		Denom         string `json:"denom"`
+		Symbol        string `json:"symbol"`
+		Name          string `json:"name"`
+		Decimal       *uint64 `json:"decimal"`
+		InitialSupply int64  `json:"initial_supply"`
+		ToUserID      string `json:"to_user_id"`
+		ToAddr        string `json:"to_addr"`
+		Comment       string `json:"comment"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.InitialSupply < 0 {
+		writeError(w, http.StatusBadRequest, "initial_supply must be non-negative")
+		return
+	}
+	lookupKey := firstNonEmpty(req.Symbol, req.Denom)
+	preset, ok := LookupCurrencyPreset(lookupKey)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "поддерживаются валюты RUB (urub), USD (uusd), EUR (ueur), BONUS (ubonus)")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = preset.Name
+	}
+	decimal := preset.Decimal
+	if req.Decimal != nil {
+		decimal = *req.Decimal
+	}
+	exists, err := s.chain.TokenExists(ctx, preset.Denom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "check currency: "+err.Error())
+		return
+	}
+	if exists {
+		writeError(w, http.StatusConflict, "валюта "+preset.Symbol+" уже выпущена в FirmaChain")
+		return
+	}
+
+	var msgs []sdk.Msg
+	if req.InitialSupply == 0 {
+		msgs = []sdk.Msg{
+			tokentypes.NewMsgCreateToken(s.boot.TreasuryAddr, name, preset.Symbol, "", math.NewInt(1), decimal, true, true),
+			tokentypes.NewMsgBurn(s.boot.TreasuryAddr, preset.Denom, math.NewInt(1)),
+		}
+	} else {
+		toAddr := strings.TrimSpace(req.ToAddr)
+		if toAddr == "" && req.ToUserID != "" {
+			u, uErr := s.store.GetUserByID(ctx, req.ToUserID)
+			if uErr != nil {
+				writeError(w, http.StatusNotFound, "получатель не найден")
+				return
+			}
+			toAddr = u.WalletAddr
+		}
+		if toAddr == "" {
+			toAddr = cur.WalletAddr
+		}
+		msgs = append(msgs, tokentypes.NewMsgCreateToken(s.boot.TreasuryAddr, name, preset.Symbol, "", math.NewInt(req.InitialSupply), decimal, true, true))
+		if toAddr != s.boot.TreasuryAddr {
+			msgs = append(msgs, &banktypes.MsgSend{
+				FromAddress: s.boot.TreasuryAddr,
+				ToAddress:   toAddr,
+				Amount:      sdk.NewCoins(sdk.NewInt64Coin(preset.Denom, req.InitialSupply)),
+			})
+		}
+	}
+
+	memo := strings.TrimSpace(req.Comment)
+	if memo == "" {
+		memo = fmt.Sprintf("Выпуск валюты %s (%s)", preset.Symbol, name)
+	}
+	res, err := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, memo, msgs...)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "выпуск валюты отклонён узлом: "+err.Error())
+		return
+	}
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("create currency: indexer sync warning: %v", syncErr)
+	}
+	if strings.TrimSpace(req.Comment) != "" {
+		if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, "emission", strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0); annErr != nil {
+			log.Printf("create currency: annotation save warning: %v", annErr)
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"tx_hash":  res.TxHash,
+		"height":   res.Height,
+		"token_id": preset.Denom,
+		"symbol":   preset.Symbol,
+		"name":     name,
+		"decimal":  decimal,
+	})
+}
+
 func (s *Server) handleTreasuryMint(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 	var req struct {
+		Denom      string `json:"denom"`
+		Amount     int64  `json:"amount"`
 		AmountUrub int64  `json:"amount_urub"`
+		ToUserID   string `json:"to_user_id"`
 		ToAddr     string `json:"to_addr"`
 		Comment    string `json:"comment"`
 	}
@@ -459,25 +634,133 @@ func (s *Server) handleTreasuryMint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.AmountUrub <= 0 {
-		writeError(w, http.StatusBadRequest, "amount_urub must be positive")
+	amount := req.Amount
+	if amount <= 0 {
+		amount = req.AmountUrub
+	}
+	if amount <= 0 {
+		writeError(w, http.StatusBadRequest, "amount must be positive")
 		return
 	}
+	denom := strings.TrimSpace(req.Denom)
+	if denom == "" {
+		denom = DefaultRubDenom
+	}
+	preset, ok := LookupCurrencyPreset(denom)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "неподдерживаемая валюта: "+denom)
+		return
+	}
+	denom = preset.Denom
+
+	exists, err := s.chain.TokenExists(ctx, denom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "check currency: "+err.Error())
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusBadRequest, "валюта "+preset.Symbol+" ещё не выпущена; сначала добавьте её в Казне")
+		return
+	}
+
 	toAddr := strings.TrimSpace(req.ToAddr)
+	if toAddr == "" && req.ToUserID != "" {
+		u, uErr := s.store.GetUserByID(ctx, req.ToUserID)
+		if uErr != nil {
+			writeError(w, http.StatusNotFound, "получатель не найден")
+			return
+		}
+		toAddr = u.WalletAddr
+	}
 	if toAddr == "" {
 		toAddr = cur.WalletAddr
 	}
-	msg := tokentypes.NewMsgMint(s.boot.TreasuryAddr, DefaultRubDenom, math.NewInt(req.AmountUrub), toAddr)
+	msg := tokentypes.NewMsgMint(s.boot.TreasuryAddr, denom, math.NewInt(amount), toAddr)
 	res, err := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, req.Comment, msg)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	_ = s.indexer.SyncOnce(ctx)
-	if strings.TrimSpace(req.Comment) != "" {
-		_, _ = s.store.UpsertAnnotation(ctx, res.TxHash, 0, "emission", strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0)
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("treasury mint: indexer sync warning: %v", syncErr)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
+	if strings.TrimSpace(req.Comment) != "" {
+		if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, "emission", strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0); annErr != nil {
+			log.Printf("treasury mint: annotation save warning: %v", annErr)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height, "denom": denom, "amount": amount})
+}
+
+func (s *Server) handleTreasuryBurn(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	var req struct {
+		Denom   string `json:"denom"`
+		Amount  int64  `json:"amount"`
+		Comment string `json:"comment"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Amount <= 0 {
+		writeError(w, http.StatusBadRequest, "amount must be positive")
+		return
+	}
+	denom := strings.TrimSpace(req.Denom)
+	if denom == "" {
+		denom = DefaultRubDenom
+	}
+	preset, ok := LookupCurrencyPreset(denom)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "неподдерживаемая валюта: "+denom)
+		return
+	}
+	denom = preset.Denom
+
+	exists, err := s.chain.TokenExists(ctx, denom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "check currency: "+err.Error())
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusBadRequest, "валюта "+preset.Symbol+" ещё не выпущена")
+		return
+	}
+
+	var msgs []sdk.Msg
+	var signers []*secp256k1.PrivKey
+	if cur.WalletAddr != s.boot.TreasuryAddr {
+		curPriv, decErr := s.decryptUserKey(cur)
+		if decErr != nil {
+			writeError(w, http.StatusInternalServerError, decErr.Error())
+			return
+		}
+		msgs = append(msgs, &banktypes.MsgSend{
+			FromAddress: cur.WalletAddr,
+			ToAddress:   s.boot.TreasuryAddr,
+			Amount:      sdk.NewCoins(sdk.NewInt64Coin(denom, req.Amount)),
+		})
+		signers = append(signers, curPriv)
+	}
+	msgs = append(msgs, tokentypes.NewMsgBurn(s.boot.TreasuryAddr, denom, math.NewInt(req.Amount)))
+	signers = append(signers, s.boot.TreasuryPriv)
+
+	res, err := s.chain.BroadcastMultiSignerMsgs(ctx, signers, strings.TrimSpace(req.Comment), msgs...)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "сжигание отклонено узлом: "+err.Error())
+		return
+	}
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("treasury burn: indexer sync warning: %v", syncErr)
+	}
+	if strings.TrimSpace(req.Comment) != "" {
+		if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, "other", strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0); annErr != nil {
+			log.Printf("treasury burn: annotation save warning: %v", annErr)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height, "denom": denom, "amount": req.Amount})
 }
 
 func (s *Server) handleTreasuryDistribute(w http.ResponseWriter, r *http.Request) {
@@ -547,6 +830,7 @@ func (s *Server) handleTreasuryFundReserve(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	var req struct {
 		Kind   string `json:"kind"`
+		Denom  string `json:"denom"`
 		Amount int64  `json:"amount"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -565,13 +849,27 @@ func (s *Server) handleTreasuryFundReserve(w http.ResponseWriter, r *http.Reques
 		denom = DefaultRubDenom
 		execPayload = `{"fund_interest_reserve":{}}`
 	case "redemption":
-		denom = DefaultRubDenom
+		denom = strings.TrimSpace(req.Denom)
+		if denom == "" {
+			denom = DefaultRubDenom
+		}
+		preset, ok := LookupCurrencyPreset(denom)
+		if !ok || preset.Denom == DefaultBonusDenom {
+			writeError(w, http.StatusBadRequest, "резерв выкупа поддерживает только денежные валюты (urub, uusd, ueur)")
+			return
+		}
+		denom = preset.Denom
 		execPayload = `{"fund_redemption_reserve":{}}`
 	case "bonus":
 		denom = DefaultBonusDenom
 		execPayload = `{"fund_bonus_pool":{}}`
 	default:
 		writeError(w, http.StatusBadRequest, "kind must be interest, redemption, or bonus")
+		return
+	}
+
+	if err := ensureCurrencyToken(ctx, s.chain, s.boot.TreasuryPriv, s.boot.TreasuryAddr, denom); err != nil {
+		writeError(w, http.StatusBadGateway, "ensure token for reserve: "+err.Error())
 		return
 	}
 
@@ -582,13 +880,15 @@ func (s *Server) handleTreasuryFundReserve(w http.ResponseWriter, r *http.Reques
 		Msg:      []byte(execPayload),
 		Funds:    sdk.NewCoins(sdk.NewInt64Coin(denom, req.Amount)),
 	}
-	res, err := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, "fund reserve "+req.Kind, mintMsg, execMsg)
+	res, err := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, "fund reserve "+req.Kind+" "+denom, mintMsg, execMsg)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	_ = s.indexer.SyncOnce(ctx)
-	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("fund reserve: indexer sync warning: %v", syncErr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height, "denom": denom})
 }
 
 func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
@@ -612,6 +912,8 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ToUserID   string `json:"to_user_id"`
 		ToAddr     string `json:"to_addr"`
+		Denom      string `json:"denom"`
+		Amount     int64  `json:"amount"`
 		AmountUrub int64  `json:"amount_urub"`
 		Comment    string `json:"comment"`
 		CategoryID string `json:"category_id"`
@@ -620,10 +922,25 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.AmountUrub <= 0 {
+	amount := req.Amount
+	if amount <= 0 {
+		amount = req.AmountUrub
+	}
+	if amount <= 0 {
 		writeError(w, http.StatusBadRequest, "сумма перевода должна быть больше 0")
 		return
 	}
+	denom := strings.TrimSpace(req.Denom)
+	if denom == "" {
+		denom = DefaultRubDenom
+	}
+	preset, ok := LookupCurrencyPreset(denom)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "неподдерживаемая валюта перевода: "+denom)
+		return
+	}
+	denom = preset.Denom
+
 	dest := strings.TrimSpace(req.ToAddr)
 	if dest == "" && req.ToUserID != "" {
 		u, err := s.store.GetUserByID(ctx, req.ToUserID)
@@ -646,26 +963,32 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	msg := &banktypes.MsgSend{
 		FromAddress: cur.WalletAddr,
 		ToAddress:   dest,
-		Amount:      sdk.NewCoins(sdk.NewInt64Coin(DefaultRubDenom, req.AmountUrub)),
+		Amount:      sdk.NewCoins(sdk.NewInt64Coin(denom, amount)),
 	}
 	res, err := s.chain.BroadcastMsgs(ctx, priv, req.Comment, msg)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "перевод отклонён узлом: "+err.Error())
 		return
 	}
-	_ = s.indexer.SyncOnce(ctx)
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("transfer: indexer sync warning: %v", syncErr)
+	}
 	catID := strings.TrimSpace(req.CategoryID)
 	if catID == "" {
 		catID = "internal"
 	}
-	_, _ = s.store.UpsertAnnotation(ctx, res.TxHash, 0, catID, strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0)
-	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
+	if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, catID, strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0); annErr != nil {
+		log.Printf("transfer: annotation save warning: %v", annErr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height, "denom": denom, "amount": amount})
 }
 
 func (s *Server) handleExpense(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 	var req struct {
+		Denom      string `json:"denom"`
+		Amount     int64  `json:"amount"`
 		AmountUrub int64  `json:"amount_urub"`
 		Title      string `json:"title"`
 		CategoryID string `json:"category_id"`
@@ -675,10 +998,25 @@ func (s *Server) handleExpense(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.AmountUrub <= 0 {
+	amount := req.Amount
+	if amount <= 0 {
+		amount = req.AmountUrub
+	}
+	if amount <= 0 {
 		writeError(w, http.StatusBadRequest, "сумма траты должна быть больше 0")
 		return
 	}
+	denom := strings.TrimSpace(req.Denom)
+	if denom == "" {
+		denom = DefaultRubDenom
+	}
+	preset, ok := LookupCurrencyPreset(denom)
+	if !ok || preset.Denom == DefaultBonusDenom {
+		writeError(w, http.StatusBadRequest, "траты поддерживаются только в денежных валютах (urub, uusd, ueur)")
+		return
+	}
+	denom = preset.Denom
+
 	priv, err := s.decryptUserKey(cur)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -689,23 +1027,29 @@ func (s *Server) handleExpense(w http.ResponseWriter, r *http.Request) {
 	if memo == "" {
 		memo = strings.TrimSpace(req.Comment)
 	}
-	payload, _ := json.Marshal(map[string]any{
+	payload, err := json.Marshal(map[string]any{
 		"record_expense": map[string]any{
 			"memo": memo,
 		},
 	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	msg := &wasmtypes.MsgExecuteContract{
 		Sender:   cur.WalletAddr,
 		Contract: s.boot.ContractAddr,
 		Msg:      payload,
-		Funds:    sdk.NewCoins(sdk.NewInt64Coin(DefaultRubDenom, req.AmountUrub)),
+		Funds:    sdk.NewCoins(sdk.NewInt64Coin(denom, amount)),
 	}
 	res, err := s.chain.BroadcastMsgs(ctx, priv, memo, msg)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "трата отклонена: "+err.Error())
 		return
 	}
-	_ = s.indexer.SyncOnce(ctx)
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("expense: indexer sync warning: %v", syncErr)
+	}
 	comment := strings.TrimSpace(req.Comment)
 	if comment == "" {
 		comment = memo
@@ -714,8 +1058,10 @@ func (s *Server) handleExpense(w http.ResponseWriter, r *http.Request) {
 	if catID == "" {
 		catID = "other"
 	}
-	_, _ = s.store.UpsertAnnotation(ctx, res.TxHash, 0, catID, comment, "[]", cur.WalletAddr, 0)
-	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
+	if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, catID, comment, "[]", cur.WalletAddr, 0); annErr != nil {
+		log.Printf("expense: annotation save warning: %v", annErr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height, "denom": denom, "amount": amount})
 }
 
 func (s *Server) handleUpsertAnnotation(w http.ResponseWriter, r *http.Request) {
@@ -728,6 +1074,7 @@ func (s *Server) handleUpsertAnnotation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
+		EventIndex      *int   `json:"event_index"`
 		CategoryID      string `json:"category_id"`
 		Comment         string `json:"comment"`
 		TagsJSON        string `json:"tags_json"`
@@ -737,7 +1084,30 @@ func (s *Server) handleUpsertAnnotation(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ann, err := s.store.UpsertAnnotation(ctx, txHash, msgIdx, req.CategoryID, req.Comment, req.TagsJSON, cur.WalletAddr, req.ExpectedVersion)
+	eventIdx := 0
+	if evStr := strings.TrimSpace(r.PathValue("event_index")); evStr != "" {
+		parsed, pErr := strconv.Atoi(evStr)
+		if pErr != nil || parsed < 0 {
+			writeError(w, http.StatusBadRequest, "invalid event_index")
+			return
+		}
+		eventIdx = parsed
+	} else if evQ := strings.TrimSpace(r.URL.Query().Get("event_index")); evQ != "" {
+		parsed, pErr := strconv.Atoi(evQ)
+		if pErr != nil || parsed < 0 {
+			writeError(w, http.StatusBadRequest, "invalid event_index")
+			return
+		}
+		eventIdx = parsed
+	} else if req.EventIndex != nil {
+		if *req.EventIndex < 0 {
+			writeError(w, http.StatusBadRequest, "invalid event_index")
+			return
+		}
+		eventIdx = *req.EventIndex
+	}
+
+	ann, err := s.store.UpsertAnnotationEvent(ctx, txHash, msgIdx, eventIdx, req.CategoryID, req.Comment, req.TagsJSON, cur.WalletAddr, req.ExpectedVersion)
 	if errors.Is(err, ErrVersionConflict) {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":   "конфликт версий: комментарий был обновлён другим участником",
@@ -944,11 +1314,194 @@ func (s *Server) execTaskAction(w http.ResponseWriter, r *http.Request, action s
 	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
 }
 
+func (s *Server) handleAwardBonus(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	var req struct {
+		ChildID      string `json:"child_id"`
+		ChildAddr    string `json:"child_addr"`
+		AmountUbonus int64  `json:"amount_ubonus"`
+		Reason       string `json:"reason"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.AmountUbonus <= 0 {
+		writeError(w, http.StatusBadRequest, "количество бонусов должно быть больше 0")
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeError(w, http.StatusBadRequest, "укажите повод начисления бонусов")
+		return
+	}
+	childAddr := strings.TrimSpace(req.ChildAddr)
+	if childAddr == "" && req.ChildID != "" {
+		u, err := s.store.GetUserByID(ctx, req.ChildID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "получатель не найден")
+			return
+		}
+		childAddr = u.WalletAddr
+	}
+	if childAddr == "" {
+		writeError(w, http.StatusBadRequest, "укажите ребёнка для начисления бонусов")
+		return
+	}
+
+	exists, err := s.chain.TokenExists(ctx, DefaultBonusDenom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "check bonus currency: "+err.Error())
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusBadRequest, "валюта BONUS (ubonus) ещё не выпущена; сначала добавьте её в Казне")
+		return
+	}
+
+	// Ensure bonus emission pool has enough ubonus; top up automatically if needed.
+	cfgView, err := s.queryContractConfig(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "contract config: "+err.Error())
+		return
+	}
+	var poolAvail int64
+	if strings.TrimSpace(cfgView.BonusEmissionPoolUbonus) != "" {
+		parsedPool, parseErr := strconv.ParseInt(cfgView.BonusEmissionPoolUbonus, 10, 64)
+		if parseErr != nil {
+			writeError(w, http.StatusBadGateway, "invalid bonus_emission_pool_ubonus: "+parseErr.Error())
+			return
+		}
+		poolAvail = parsedPool
+	}
+	if poolAvail < req.AmountUbonus {
+		shortfall := req.AmountUbonus - poolAvail
+		mintMsg := tokentypes.NewMsgMint(s.boot.TreasuryAddr, DefaultBonusDenom, math.NewInt(shortfall), s.boot.TreasuryAddr)
+		fundMsg := &wasmtypes.MsgExecuteContract{
+			Sender:   s.boot.TreasuryAddr,
+			Contract: s.boot.ContractAddr,
+			Msg:      []byte(`{"fund_bonus_pool":{}}`),
+			Funds:    sdk.NewCoins(sdk.NewInt64Coin(DefaultBonusDenom, shortfall)),
+		}
+		if _, err := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, "пополнение бонусного пула", mintMsg, fundMsg); err != nil {
+			writeError(w, http.StatusBadGateway, "не удалось пополнить бонусный пул: "+err.Error())
+			return
+		}
+	}
+
+	priv, err := s.decryptUserKey(cur)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	payload, err := json.Marshal(map[string]any{
+		"award_bonus": map[string]any{
+			"child":         childAddr,
+			"amount_ubonus": strconv.FormatInt(req.AmountUbonus, 10),
+			"reason":        reason,
+		},
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	res, err := s.chain.BroadcastMsgs(ctx, priv, reason, &wasmtypes.MsgExecuteContract{
+		Sender:   cur.WalletAddr,
+		Contract: s.boot.ContractAddr,
+		Msg:      payload,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "начисление бонусов отклонено: "+err.Error())
+		return
+	}
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("award bonus: indexer sync warning: %v", syncErr)
+	}
+	if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, "bonus", reason, "[]", cur.WalletAddr, 0); annErr != nil {
+		log.Printf("award bonus: annotation save warning: %v", annErr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
+}
+
+func (s *Server) handleUpdateBonusRate(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	var req struct {
+		Denom             string `json:"denom"`
+		AmountPerBonusNum uint64 `json:"amount_per_bonus_num"`
+		BonusDen          uint64 `json:"bonus_den"`
+		MinConvertUbonus  uint64 `json:"min_convert_ubonus"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	denom := strings.TrimSpace(req.Denom)
+	if denom == "" {
+		denom = DefaultRubDenom
+	}
+	preset, ok := LookupCurrencyPreset(denom)
+	if !ok || preset.Denom == DefaultBonusDenom {
+		writeError(w, http.StatusBadRequest, "курс конвертации поддерживается только для денежных валют (urub, uusd, ueur)")
+		return
+	}
+	denom = preset.Denom
+	if req.AmountPerBonusNum == 0 || req.BonusDen == 0 {
+		writeError(w, http.StatusBadRequest, "числитель и знаменатель курса должны быть больше 0")
+		return
+	}
+	minConv := req.MinConvertUbonus
+	if minConv == 0 {
+		minConv = 1
+	}
+
+	priv, err := s.decryptUserKey(cur)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	payload, err := json.Marshal(map[string]any{
+		"set_currency_conversion_rate": map[string]any{
+			"denom":                denom,
+			"amount_per_bonus_num": req.AmountPerBonusNum,
+			"bonus_den":            req.BonusDen,
+			"min_convert_ubonus":   strconv.FormatUint(minConv, 10),
+		},
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	memo := fmt.Sprintf("Курс бонусов (%s): %d за %d ★", preset.Symbol, req.AmountPerBonusNum, req.BonusDen)
+	res, err := s.chain.BroadcastMsgs(ctx, priv, memo, &wasmtypes.MsgExecuteContract{
+		Sender:   cur.WalletAddr,
+		Contract: s.boot.ContractAddr,
+		Msg:      payload,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "не удалось обновить курс: "+err.Error())
+		return
+	}
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("update bonus rate: indexer sync warning: %v", syncErr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tx_hash":              res.TxHash,
+		"height":               res.Height,
+		"denom":                denom,
+		"amount_per_bonus_num": req.AmountPerBonusNum,
+		"bonus_den":            req.BonusDen,
+		"min_convert_ubonus":   minConv,
+	})
+}
+
 func (s *Server) handleConvertBonus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 	var req struct {
 		AmountUbonus       int64   `json:"amount_ubonus"`
+		TargetDenom        string  `json:"target_denom"`
 		AutoDepositVaultID *uint64 `json:"auto_deposit_vault_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -959,6 +1512,17 @@ func (s *Server) handleConvertBonus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "amount_ubonus must be positive")
 		return
 	}
+	targetDenom := strings.TrimSpace(req.TargetDenom)
+	if targetDenom == "" {
+		targetDenom = DefaultRubDenom
+	}
+	preset, ok := LookupCurrencyPreset(targetDenom)
+	if !ok || preset.Denom == DefaultBonusDenom {
+		writeError(w, http.StatusBadRequest, "целевая валюта конвертации должна быть urub, uusd или ueur")
+		return
+	}
+	targetDenom = preset.Denom
+
 	priv, err := s.decryptUserKey(cur)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -973,13 +1537,18 @@ func (s *Server) handleConvertBonus(w http.ResponseWriter, r *http.Request) {
 		mbt := uint64(time.Now().UTC().Add(-60 * time.Second).Unix())
 		minBlockTime = &mbt
 	}
-	payload, _ := json.Marshal(map[string]any{
+	payload, err := json.Marshal(map[string]any{
 		"convert_bonus": map[string]any{
+			"target_denom":          targetDenom,
 			"auto_deposit_vault_id": req.AutoDepositVaultID,
 			"min_block_time":        minBlockTime,
 		},
 	})
-	res, err := s.chain.BroadcastMsgs(ctx, priv, "convert bonus", &wasmtypes.MsgExecuteContract{
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	res, err := s.chain.BroadcastMsgs(ctx, priv, "convert bonus "+preset.Symbol, &wasmtypes.MsgExecuteContract{
 		Sender:   cur.WalletAddr,
 		Contract: s.boot.ContractAddr,
 		Msg:      payload,
@@ -989,8 +1558,10 @@ func (s *Server) handleConvertBonus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_ = s.indexer.SyncOnce(ctx)
-	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
+	if syncErr := s.indexer.SyncOnce(ctx); syncErr != nil {
+		log.Printf("convert bonus: indexer sync warning: %v", syncErr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height, "target_denom": targetDenom})
 }
 
 func (s *Server) handleListVaults(w http.ResponseWriter, r *http.Request) {

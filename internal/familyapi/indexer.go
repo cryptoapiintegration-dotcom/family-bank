@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -101,6 +102,86 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 	var out []TxLedgerEntry
 	evIdx := 0
 
+	// Pre-scan transfers and created tokens in this tx so we can resolve real recipients/senders
+	// and suppress the technical 1-unit burn paired with zero-supply MsgCreateToken.
+	type transferInfo struct {
+		sender    string
+		recipient string
+		amount    string
+		denom     string
+	}
+	var transfers []transferInfo
+	createdTokens := make(map[string]bool)
+	burnedOneForToken := make(map[string]bool)
+	for _, ev := range events {
+		if ev.Type == "transfer" {
+			amountStr := ev.Attributes["amount"]
+			sender := ev.Attributes["sender"]
+			recipient := ev.Attributes["recipient"]
+			if amountStr != "" && sender != "" && recipient != "" {
+				for _, part := range strings.Split(amountStr, ",") {
+					amt, denom := splitCoin(strings.TrimSpace(part))
+					if denom != "" {
+						transfers = append(transfers, transferInfo{
+							sender:    sender,
+							recipient: recipient,
+							amount:    amt,
+							denom:     denom,
+						})
+					}
+				}
+			}
+		} else if ev.Type == "message" {
+			if ev.Attributes["TokenName"] != "" && ev.Attributes["TokenSymbol"] != "" {
+				if tid := ev.Attributes["TokenID"]; tid != "" {
+					createdTokens[tid] = true
+				}
+			}
+			if ev.Attributes["BurnAmount"] == "1" {
+				if tid := ev.Attributes["TokenID"]; tid != "" {
+					burnedOneForToken[tid] = true
+				}
+			}
+		}
+	}
+
+	findMintRecipient := func(denom, amount, fallback string) string {
+		for _, tr := range transfers {
+			if tr.denom == denom && tr.amount == amount && tr.recipient != "" {
+				return tr.recipient
+			}
+		}
+		return fallback
+	}
+
+	findCreateAmountAndRecipient := func(denom, owner string) (string, string) {
+		if burnedOneForToken[denom] {
+			return "0", owner
+		}
+		amt := "0"
+		recipient := owner
+		for _, tr := range transfers {
+			if tr.denom == denom {
+				if amt == "0" && tr.amount != "" {
+					amt = tr.amount
+				}
+				if tr.sender == owner && tr.recipient != "" {
+					recipient = tr.recipient
+				}
+			}
+		}
+		return amt, recipient
+	}
+
+	findBurnSender := func(denom, amount, owner string) string {
+		for _, tr := range transfers {
+			if tr.denom == denom && tr.amount == amount && tr.recipient == owner && tr.sender != "" && tr.sender != owner {
+				return tr.sender
+			}
+		}
+		return owner
+	}
+
 	hasDomainEvent := false
 	for _, ev := range events {
 		switch ev.Type {
@@ -121,6 +202,23 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 				OnchainMemo:   firstNonEmpty(ev.Attributes["memo"], memo),
 			})
 			evIdx++
+		case "wasm-bonus_awarded":
+			hasDomainEvent = true
+			out = append(out, TxLedgerEntry{
+				TxHash:        txHash,
+				MsgIndex:      0,
+				EventIndex:    evIdx,
+				Height:        height,
+				BlockHash:     blockHash,
+				BlockTimeUTC:  blockTime,
+				OpKind:        "bonus_reward",
+				SenderAddr:    firstNonEmpty(ev.Attributes["sender"], ev.Attributes["_contract_address"]),
+				RecipientAddr: ev.Attributes["child"],
+				Denom:         DefaultBonusDenom,
+				AmountRaw:     ev.Attributes["amount_ubonus"],
+				OnchainMemo:   firstNonEmpty(ev.Attributes["reason"], memo),
+			})
+			evIdx++
 		case "wasm-task_approved":
 			hasDomainEvent = true
 			out = append(out, TxLedgerEntry{
@@ -135,11 +233,43 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 				RecipientAddr: ev.Attributes["assignee"],
 				Denom:         DefaultBonusDenom,
 				AmountRaw:     ev.Attributes["reward_ubonus"],
-				OnchainMemo:   memo,
+				OnchainMemo:   firstNonEmpty(ev.Attributes["title"], memo),
+			})
+			evIdx++
+		case "wasm-conversion_rate_updated":
+			hasDomainEvent = true
+			denom := firstNonEmpty(ev.Attributes["denom"], DefaultRubDenom)
+			num := firstNonEmpty(ev.Attributes["amount_per_bonus_num"], ev.Attributes["urub_per_bonus_num"])
+			den := firstNonEmpty(ev.Attributes["bonus_den"], "1")
+			minConv := firstNonEmpty(ev.Attributes["min_convert_ubonus"], "1")
+			rateMemo := firstNonEmpty(memo, fmt.Sprintf("Курс %s: %s за %s ★ (мин. %s ★)", denom, num, den, minConv))
+			out = append(out, TxLedgerEntry{
+				TxHash:        txHash,
+				MsgIndex:      0,
+				EventIndex:    evIdx,
+				Height:        height,
+				BlockHash:     blockHash,
+				BlockTimeUTC:  blockTime,
+				OpKind:        "rate_update",
+				SenderAddr:    firstNonEmpty(ev.Attributes["sender"], "treasury"),
+				RecipientAddr: ev.Attributes["_contract_address"],
+				Denom:         denom,
+				AmountRaw:     num,
+				OnchainMemo:   rateMemo,
 			})
 			evIdx++
 		case "wasm-bonus_converted":
 			hasDomainEvent = true
+			targetDenom := firstNonEmpty(ev.Attributes["target_denom"], DefaultRubDenom)
+			amountOut := firstNonEmpty(ev.Attributes["amount_out"], ev.Attributes["urub_out"])
+			burned := ev.Attributes["bonus_burned"]
+			convMemo := memo
+			if burned != "" {
+				desc := fmt.Sprintf("Конвертация %s ★ → %s", burned, targetDenom)
+				if convMemo == "" || convMemo == "convert bonus" {
+					convMemo = desc
+				}
+			}
 			out = append(out, TxLedgerEntry{
 				TxHash:        txHash,
 				MsgIndex:      0,
@@ -150,9 +280,9 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 				OpKind:        "bonus_convert",
 				SenderAddr:    ev.Attributes["sender"],
 				RecipientAddr: ev.Attributes["sender"],
-				Denom:         DefaultRubDenom,
-				AmountRaw:     ev.Attributes["urub_out"],
-				OnchainMemo:   memo,
+				Denom:         targetDenom,
+				AmountRaw:     amountOut,
+				OnchainMemo:   convMemo,
 			})
 			evIdx++
 		case "wasm-vault_deposited":
@@ -211,6 +341,8 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 		case "message":
 			if mintAmt := ev.Attributes["MintAmount"]; mintAmt != "" {
 				hasDomainEvent = true
+				denom := firstNonEmpty(ev.Attributes["TokenID"], DefaultRubDenom)
+				recipient := findMintRecipient(denom, mintAmt, ev.Attributes["Owner"])
 				out = append(out, TxLedgerEntry{
 					TxHash:        txHash,
 					MsgIndex:      0,
@@ -220,15 +352,57 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 					BlockTimeUTC:  blockTime,
 					OpKind:        "emission",
 					SenderAddr:    "treasury",
-					RecipientAddr: ev.Attributes["Owner"],
-					Denom:         firstNonEmpty(ev.Attributes["TokenID"], DefaultRubDenom),
+					RecipientAddr: recipient,
+					Denom:         denom,
 					AmountRaw:     mintAmt,
 					OnchainMemo:   memo,
 				})
 				evIdx++
-			} else if ev.Attributes["TokenName"] != "" && ev.Attributes["TokenSymbol"] != "" {
-				// Token creation bootstrap tx (x/token MsgCreateToken) — do not treat initial 1-unit mint as external transfer.
+			} else if burnAmt := ev.Attributes["BurnAmount"]; burnAmt != "" {
+				denom := firstNonEmpty(ev.Attributes["TokenID"], DefaultRubDenom)
+				if createdTokens[denom] && burnAmt == "1" {
+					// Suppress technical 1-unit burn paired with zero-supply MsgCreateToken.
+					hasDomainEvent = true
+					continue
+				}
 				hasDomainEvent = true
+				sender := findBurnSender(denom, burnAmt, ev.Attributes["Owner"])
+				out = append(out, TxLedgerEntry{
+					TxHash:        txHash,
+					MsgIndex:      0,
+					EventIndex:    evIdx,
+					Height:        height,
+					BlockHash:     blockHash,
+					BlockTimeUTC:  blockTime,
+					OpKind:        "burn",
+					SenderAddr:    sender,
+					RecipientAddr: "burned",
+					Denom:         denom,
+					AmountRaw:     burnAmt,
+					OnchainMemo:   memo,
+				})
+				evIdx++
+			} else if ev.Attributes["TokenName"] != "" && ev.Attributes["TokenSymbol"] != "" {
+				hasDomainEvent = true
+				denom := firstNonEmpty(ev.Attributes["TokenID"], DefaultRubDenom)
+				owner := ev.Attributes["Owner"]
+				amt, recipient := findCreateAmountAndRecipient(denom, owner)
+				createMemo := firstNonEmpty(memo, fmt.Sprintf("Выпуск валюты %s (%s)", ev.Attributes["TokenSymbol"], ev.Attributes["TokenName"]))
+				out = append(out, TxLedgerEntry{
+					TxHash:        txHash,
+					MsgIndex:      0,
+					EventIndex:    evIdx,
+					Height:        height,
+					BlockHash:     blockHash,
+					BlockTimeUTC:  blockTime,
+					OpKind:        "currency_create",
+					SenderAddr:    "treasury",
+					RecipientAddr: recipient,
+					Denom:         denom,
+					AmountRaw:     amt,
+					OnchainMemo:   createMemo,
+				})
+				evIdx++
 			}
 		}
 	}
@@ -237,37 +411,25 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 		return out
 	}
 
-	for _, ev := range events {
-		if ev.Type != "transfer" {
+	for _, tr := range transfers {
+		if tr.denom == "" || tr.denom == "ufct" {
 			continue
 		}
-		amountStr := ev.Attributes["amount"]
-		sender := ev.Attributes["sender"]
-		recipient := ev.Attributes["recipient"]
-		if amountStr == "" || sender == "" || recipient == "" {
-			continue
-		}
-		for _, part := range strings.Split(amountStr, ",") {
-			amt, denom := splitCoin(strings.TrimSpace(part))
-			if denom != DefaultRubDenom && denom != DefaultBonusDenom {
-				continue
-			}
-			out = append(out, TxLedgerEntry{
-				TxHash:        txHash,
-				MsgIndex:      0,
-				EventIndex:    evIdx,
-				Height:        height,
-				BlockHash:     blockHash,
-				BlockTimeUTC:  blockTime,
-				OpKind:        "transfer",
-				SenderAddr:    sender,
-				RecipientAddr: recipient,
-				Denom:         denom,
-				AmountRaw:     amt,
-				OnchainMemo:   memo,
-			})
-			evIdx++
-		}
+		out = append(out, TxLedgerEntry{
+			TxHash:        txHash,
+			MsgIndex:      0,
+			EventIndex:    evIdx,
+			Height:        height,
+			BlockHash:     blockHash,
+			BlockTimeUTC:  blockTime,
+			OpKind:        "transfer",
+			SenderAddr:    tr.sender,
+			RecipientAddr: tr.recipient,
+			Denom:         tr.denom,
+			AmountRaw:     tr.amount,
+			OnchainMemo:   memo,
+		})
+		evIdx++
 	}
 	return out
 }

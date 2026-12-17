@@ -1,6 +1,8 @@
 name: Family Bank Full Stack E2E & Multi-Arch Build
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -117,4 +119,57 @@ jobs:
         with:
           name: family-bank-screenshots
           path: out-screenshots/*.png
+          if-no-files-found: error
+
+  playwright-ui-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOCKER_BUILDKIT: "1"
+      COMPOSE_DOCKER_CLI_BUILD: "1"
+      COMPOSE_PROJECT_NAME: "family-bank-ui-e2e"
+      CHAIN_ID: "family-bank-ui-e2e-1"
+      API_PORT: "18080"
+      RPC_PORT: "16657"
+      REST_PORT: "11317"
+      GRPC_PORT: "19090"
+      P2P_PORT: "16656"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install Playwright dependencies and Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Start clean Docker Compose stack (firmachain + family-api)
+        run: docker compose up -d --build --wait
+
+      - name: Run Playwright UI E2E tests (all 7 scenarios + step screenshots)
+        env:
+          BASE_URL: "http://127.0.0.1:18080"
+          SCREENSHOT_DIR: "out-ui-screenshots"
+        run: npx playwright test
+
+      - name: Dump stack logs on failure
+        if: failure()
+        run: docker compose logs --tail=120 firmachain family-api || true
+
+      - name: Tear down Playwright e2e stack
+        if: always()
+        run: docker compose down -v --remove-orphans || true
+
+      - name: Upload Playwright UI step screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: family-bank-ui-screenshots
+          path: out-ui-screenshots/*.png
           if-no-files-found: error
