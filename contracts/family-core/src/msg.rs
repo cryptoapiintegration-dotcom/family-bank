@@ -45,6 +45,17 @@ pub enum ExecuteMsg {
         bonus_den: u128,
         min_convert_ubonus: Uint128,
     },
+    SetCurrencyConversionRate {
+        denom: String,
+        amount_per_bonus_num: u128,
+        bonus_den: u128,
+        min_convert_ubonus: Uint128,
+    },
+    AwardBonus {
+        child: String,
+        amount_ubonus: Uint128,
+        reason: String,
+    },
     FundInterestReserve {},
     FundRedemptionReserve {},
     FundBonusPool {},
@@ -76,6 +87,8 @@ pub enum ExecuteMsg {
         task_id: u64,
     },
     ConvertBonus {
+        #[serde(default)]
+        target_denom: Option<String>,
         auto_deposit_vault_id: Option<u64>,
         min_block_time: Option<u64>,
     },
@@ -154,6 +167,9 @@ pub enum QueryMsg {
 
     #[returns(PreviewVaultResponse)]
     PreviewVault { vault_id: u64, as_of_unix: u64 },
+
+    #[returns(CurrencyConversionResponse)]
+    CurrencyConversion {},
 }
 
 #[cw_serde]
@@ -195,4 +211,18 @@ pub struct PreviewVaultResponse {
     pub unfunded_interest_urub: Uint128,
     pub total_with_interest: Uint128,
     pub new_remainder_num: Uint256,
+}
+
+#[cw_serde]
+pub struct CurrencyConversionEntry {
+    pub denom: String,
+    pub amount_per_bonus_num: u128,
+    pub bonus_den: u128,
+    pub min_convert_ubonus: Uint128,
+    pub redemption_reserve: Uint128,
+}
+
+#[cw_serde]
+pub struct CurrencyConversionResponse {
+    pub currencies: Vec<CurrencyConversionEntry>,
 }

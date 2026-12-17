@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -79,7 +80,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/family/members/{id}/reset-pin", s.requireAdmin(s.handleResetPin))
 	s.mux.HandleFunc("PUT /api/v1/family/members/{id}/limit", s.requireAdmin(s.handleUpdateDailyLimit))
 
+	s.mux.HandleFunc("GET /api/v1/treasury/currencies", s.requireAuth(s.handleListCurrencies))
+	s.mux.HandleFunc("POST /api/v1/treasury/currencies", s.requireAdmin(s.handleCreateCurrency))
 	s.mux.HandleFunc("POST /api/v1/treasury/mint", s.requireAdmin(s.handleTreasuryMint))
+	s.mux.HandleFunc("POST /api/v1/treasury/burn", s.requireAdmin(s.handleTreasuryBurn))
 	s.mux.HandleFunc("POST /api/v1/treasury/distribute", s.requireAdmin(s.handleTreasuryDistribute))
 	s.mux.HandleFunc("POST /api/v1/treasury/fund-reserve", s.requireAdmin(s.handleTreasuryFundReserve))
 
@@ -87,6 +91,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/txs/transfer", s.requireAuth(s.handleTransfer))
 	s.mux.HandleFunc("POST /api/v1/txs/expense", s.requireAuth(s.handleExpense))
 	s.mux.HandleFunc("PUT /api/v1/txs/{tx_hash}/{msg_index}/annotation", s.requireAuth(s.handleUpsertAnnotation))
+	s.mux.HandleFunc("PUT /api/v1/txs/{tx_hash}/{msg_index}/{event_index}/annotation", s.requireAuth(s.handleUpsertAnnotation))
 	s.mux.HandleFunc("GET /api/v1/categories", s.requireAuth(s.handleListCategories))
 	s.mux.HandleFunc("POST /api/v1/categories", s.requireParent(s.handleCreateCategory))
 	s.mux.HandleFunc("GET /api/v1/reports", s.requireAuth(s.handleReports))
@@ -98,6 +103,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/approve", s.requireParent(s.handleApproveTask))
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/reject", s.requireParent(s.handleRejectTask))
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.requireParent(s.handleCancelTask))
+	s.mux.HandleFunc("POST /api/v1/bonuses/award", s.requireParent(s.handleAwardBonus))
+	s.mux.HandleFunc("PUT /api/v1/bonuses/rate", s.requireParent(s.handleUpdateBonusRate))
 	s.mux.HandleFunc("POST /api/v1/bonuses/convert", s.requireAuth(s.handleConvertBonus))
 
 	s.mux.HandleFunc("GET /api/v1/vaults", s.requireAuth(s.handleListVaults))
@@ -426,12 +433,18 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.InitialMintUrub > 0 {
+		if err := ensureCurrencyToken(ctx, s.chain, s.boot.TreasuryPriv, s.boot.TreasuryAddr, DefaultRubDenom); err != nil {
+			writeError(w, http.StatusBadGateway, "admin created, but failed to initialize urub token: "+err.Error())
+			return
+		}
 		mintMsg := tokentypes.NewMsgMint(s.boot.TreasuryAddr, DefaultRubDenom, math.NewInt(req.InitialMintUrub), u.WalletAddr)
 		if _, err := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, "Стартовая эмиссия казны", mintMsg); err != nil {
 			writeError(w, http.StatusBadGateway, "admin created, but initial mint failed: "+err.Error())
 			return
 		}
-		_ = s.indexer.SyncOnce(ctx)
+		if err := s.indexer.SyncOnce(ctx); err != nil {
+			log.Printf("setup: indexer sync warning: %v", err)
+		}
 	}
 
 	tok, err := s.issueSession(ctx, w, u.ID)

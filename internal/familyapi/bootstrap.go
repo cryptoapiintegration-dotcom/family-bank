@@ -50,13 +50,6 @@ func EnsureChainBootstrapped(
 		return nil, fmt.Errorf("wait node ready: %w", err)
 	}
 
-	if err := ensureToken(ctx, chain, treasuryPriv, treasuryAddr, "Family Ruble", "RUB", DefaultRubDenom, 2, 1); err != nil {
-		return nil, fmt.Errorf("ensure urub token: %w", err)
-	}
-	if err := ensureToken(ctx, chain, treasuryPriv, treasuryAddr, "Family Bonus", "BONUS", DefaultBonusDenom, 0, 1); err != nil {
-		return nil, fmt.Errorf("ensure ubonus token: %w", err)
-	}
-
 	contractAddr, err := store.GetSetting(ctx, "contract_addr")
 	if err != nil {
 		return nil, err
@@ -217,6 +210,30 @@ func waitNodeReady(ctx context.Context, chain ChainClient, timeout time.Duration
 	}
 }
 
+type CurrencyPreset struct {
+	Denom   string
+	Symbol  string
+	Name    string
+	Decimal uint64
+}
+
+var KnownCurrencies = []CurrencyPreset{
+	{Denom: DefaultRubDenom, Symbol: "RUB", Name: "Family Ruble", Decimal: 2},
+	{Denom: "uusd", Symbol: "USD", Name: "US Dollar", Decimal: 2},
+	{Denom: "ueur", Symbol: "EUR", Name: "Euro", Decimal: 2},
+	{Denom: DefaultBonusDenom, Symbol: "BONUS", Name: "Family Bonus", Decimal: 0},
+}
+
+func LookupCurrencyPreset(denomOrSymbol string) (CurrencyPreset, bool) {
+	key := strings.ToLower(strings.TrimSpace(denomOrSymbol))
+	for _, p := range KnownCurrencies {
+		if strings.ToLower(p.Denom) == key || strings.ToLower(p.Symbol) == key {
+			return p, true
+		}
+	}
+	return CurrencyPreset{}, false
+}
+
 func ensureToken(
 	ctx context.Context,
 	chain ChainClient,
@@ -233,17 +250,18 @@ func ensureToken(
 	if exists {
 		return nil
 	}
-	msg := tokentypes.NewMsgCreateToken(
-		treasuryAddr,
-		name,
-		symbol,
-		"",
-		math.NewInt(initialSupply),
-		decimal,
-		true,
-		true,
-	)
-	if _, err := chain.BroadcastMsgs(ctx, treasuryPriv, "create token "+symbol, msg); err != nil {
+	var msgs []sdk.Msg
+	if initialSupply <= 0 {
+		msgs = []sdk.Msg{
+			tokentypes.NewMsgCreateToken(treasuryAddr, name, symbol, "", math.NewInt(1), decimal, true, true),
+			tokentypes.NewMsgBurn(treasuryAddr, tokenID, math.NewInt(1)),
+		}
+	} else {
+		msgs = []sdk.Msg{
+			tokentypes.NewMsgCreateToken(treasuryAddr, name, symbol, "", math.NewInt(initialSupply), decimal, true, true),
+		}
+	}
+	if _, err := chain.BroadcastMsgs(ctx, treasuryPriv, "create token "+symbol, msgs...); err != nil {
 		if exists2, _ := chain.TokenExists(ctx, tokenID); exists2 {
 			return nil
 		}
@@ -251,6 +269,20 @@ func ensureToken(
 	}
 	log.Printf("bootstrap: created token %s (%s, decimal=%d)", symbol, tokenID, decimal)
 	return nil
+}
+
+func ensureCurrencyToken(
+	ctx context.Context,
+	chain ChainClient,
+	treasuryPriv *secp256k1.PrivKey,
+	treasuryAddr string,
+	denom string,
+) error {
+	preset, ok := LookupCurrencyPreset(denom)
+	if !ok {
+		return fmt.Errorf("unsupported currency denom: %s", denom)
+	}
+	return ensureToken(ctx, chain, treasuryPriv, treasuryAddr, preset.Name, preset.Symbol, preset.Denom, preset.Decimal, 0)
 }
 
 func extractEventString(events []TxEvent, evType, attrKey string) (string, error) {

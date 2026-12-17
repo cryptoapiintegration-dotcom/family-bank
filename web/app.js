@@ -9,6 +9,8 @@
     pinInput: '',
     authError: '',
     inviteMethod: 'password',
+    inviteCodePrefill: '',
+    convertDenom: 'urub',
 
     dashboard: null,
     screen: 'dashboard',
@@ -36,6 +38,114 @@
     kids: ['Детский кабинет', 'Задания, начисление бонусов ubonus и конвертация в рубли или копилку'],
     piggy: ['Копилка с %', 'Календарные проценты Actual/365 Fixed, устойчивые к простоям узла Raspberry Pi'],
   };
+
+  const CURRENCY_META = {
+    urub: { symbol: 'RUB', sign: '₽', name: 'Family Ruble', decimal: 2, label: 'Рубли (RUB)' },
+    uusd: { symbol: 'USD', sign: '$', name: 'US Dollar', decimal: 2, label: 'Доллары (USD)' },
+    ueur: { symbol: 'EUR', sign: '€', name: 'Euro', decimal: 2, label: 'Евро (EUR)' },
+    ubonus: { symbol: 'BONUS', sign: '★', name: 'Family Bonus', decimal: 0, label: 'Бонусы (BONUS)' },
+  };
+  const CURRENCY_ORDER = ['urub', 'uusd', 'ueur', 'ubonus'];
+
+  const OP_KIND_LABELS = {
+    currency_create: 'Выпуск новой валюты',
+    emission: 'Эмиссия (поступление)',
+    burn: 'Списание / сжигание',
+    transfer: 'Перевод в семье',
+    expense: 'Внешняя трата',
+    bonus_reward: 'Начисление бонусов',
+    task_reward: 'Награда за задание',
+    rate_update: 'Изменение курса бонусов',
+    bonus_convert: 'Конвертация бонусов',
+    vault_deposit: 'Пополнение копилки',
+    vault_withdraw: 'Снятие из копилки',
+    interest_payout: 'Выплата процентов',
+  };
+
+  function opKindLabel(kind) {
+    return OP_KIND_LABELS[kind] || kind || 'Операция';
+  }
+
+  function parseCurrencyAmount(raw, denom = 'urub') {
+    const meta = CURRENCY_META[denom] || CURRENCY_META.urub;
+    if (meta.decimal === 0) {
+      const s = String(raw || '').trim().replace(/\s+/g, '');
+      if (!/^\d+$/.test(s)) return null;
+      const n = Number(s);
+      return Number.isSafeInteger(n) ? n : null;
+    }
+    return parseRubToUrub(raw);
+  }
+
+  function formatAmount(raw, denom = 'urub') {
+    const meta = CURRENCY_META[denom];
+    if (!meta) return `${raw || 0} ${denom || ''}`.trim();
+    if (meta.decimal === 0) {
+      const n = Math.trunc(Number(raw || 0));
+      return `${n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ${meta.sign}`;
+    }
+    const n = Number(raw || 0);
+    const neg = n < 0;
+    const abs = Math.abs(Math.trunc(n));
+    const whole = Math.floor(abs / 100);
+    const frac = abs % 100;
+    const wholeStr = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return `${neg ? '−' : ''}${wholeStr}.${String(frac).padStart(2, '0')} ${meta.sign}`;
+  }
+
+  function getIssuedCurrencyMap() {
+    const list = state.dashboard?.currencies || [];
+    return Object.fromEntries(list.map((c) => [c.token_id, c]));
+  }
+
+  function getAvailableDenoms(includeBonus = true) {
+    const issued = getIssuedCurrencyMap();
+    const list = CURRENCY_ORDER.filter((d) => (includeBonus || d !== 'ubonus') && issued[d]);
+    return list.length ? list : includeBonus ? ['urub'] : ['urub'];
+  }
+
+  function getConversionEntry(denom = 'urub') {
+    const list = state.dashboard?.conversion_rates || [];
+    const found = list.find((r) => r.denom === denom);
+    if (found) return found;
+    if (denom === 'urub') {
+      const cfg = state.dashboard?.contract_config || {};
+      return {
+        denom: 'urub',
+        amount_per_bonus_num: Number(cfg.urub_per_bonus_num || 1000),
+        bonus_den: Number(cfg.bonus_den || 1),
+        min_convert_ubonus: String(cfg.min_convert_ubonus || '1'),
+        redemption_reserve: String(cfg.bonus_redemption_reserve_urub || '0'),
+      };
+    }
+    return { denom, amount_per_bonus_num: 0, bonus_den: 1, min_convert_ubonus: '1', redemption_reserve: '0' };
+  }
+
+  function extractInviteFromURL() {
+    const qs = new URLSearchParams(window.location.search);
+    const fromQuery = (qs.get('invite') || '').trim();
+    if (fromQuery) {
+      state.inviteCodePrefill = fromQuery;
+      return fromQuery;
+    }
+    const rawHash = (window.location.hash || '').replace(/^#/, '');
+    const qIdx = rawHash.indexOf('?');
+    if (qIdx !== -1) {
+      const hqs = new URLSearchParams(rawHash.slice(qIdx + 1));
+      const fromHashQ = (hqs.get('invite') || '').trim();
+      if (fromHashQ) {
+        state.inviteCodePrefill = fromHashQ;
+        return fromHashQ;
+      }
+    }
+    const m = rawHash.match(/(?:^|&)invite=([^&]+)/i);
+    if (m && m[1]) {
+      const code = decodeURIComponent(m[1]).trim();
+      state.inviteCodePrefill = code;
+      return code;
+    }
+    return state.inviteCodePrefill || '';
+  }
 
   function parseRubToUrub(raw) {
     const s = String(raw || '').trim().replace(/\s+/g, '').replace(',', '.');
@@ -157,6 +267,7 @@
   }
 
   async function loadAuthAndRoute() {
+    const prefillInvite = extractInviteFromURL();
     try {
       state.authStatus = await api('/api/v1/auth/status');
     } catch (err) {
@@ -172,7 +283,11 @@
     }
 
     if (!state.authStatus.user) {
-      if (state.authTab === 'setup') state.authTab = 'login';
+      if (prefillInvite) {
+        state.authTab = 'invite';
+      } else if (state.authTab === 'setup') {
+        state.authTab = 'login';
+      }
       if (!state.selectedKidLoginId && state.authStatus.kids && state.authStatus.kids.length > 0) {
         state.selectedKidLoginId = state.authStatus.kids[0].id;
       }
@@ -372,7 +487,7 @@
         <form id="form-invite">
           <div class="form-field">
             <label>Инвайт-код</label>
-            <input class="form-input mono" name="code" placeholder="FB-XXXX-XXXX" data-testid="auth-invite-code" required />
+            <input class="form-input mono" name="code" value="${esc(state.inviteCodePrefill || '')}" placeholder="FB-XXXX-XXXX" data-testid="auth-invite-code" required />
           </div>
           ${
             state.inviteMethod === 'password'
@@ -627,7 +742,12 @@
               <div class="member-balance-label">Текущий баланс</div>
               <div class="member-balance-val num" data-testid="member-balance-${esc(m.id)}">${formatUrub(m.rub_balance_urub)}</div>
               <div class="member-stats">
-                <div class="member-stat-row"><span>Бонусы:</span><strong class="num">${formatUbonus(m.bonus_balance_ubonus)}</strong></div>
+                ${CURRENCY_ORDER.filter((dKey) => dKey !== 'urub' && (getIssuedCurrencyMap()[dKey] || (m.balances && m.balances[dKey]))).map((dKey) => {
+                  const meta = CURRENCY_META[dKey];
+                  const val = (m.balances && m.balances[dKey] !== undefined) ? m.balances[dKey] : (dKey === 'ubonus' ? m.bonus_balance_ubonus : 0);
+                  return `<div class="member-stat-row"><span>${esc(meta.symbol)}:</span><strong class="num" data-testid="member-bal-${esc(m.id)}-${esc(dKey)}">${formatAmount(val, dKey)}</strong></div>`;
+                }).join('')}
+                ${!getIssuedCurrencyMap().ubonus && !(m.balances && m.balances.ubonus) ? `<div class="member-stat-row"><span>Бонусы:</span><strong class="num">${formatUbonus(m.bonus_balance_ubonus)}</strong></div>` : ''}
                 ${m.role === 'child' && m.daily_limit_urub > 0 ? `<div class="member-stat-row"><span>Лимит в день:</span><strong class="num">${formatUrub(m.daily_limit_urub)}</strong></div>` : ''}
               </div>
             </div>`
@@ -670,16 +790,16 @@
 
   function renderTxMiniRow(tx) {
     const sender = findMemberByAddr(tx.sender_addr);
-    const label = tx.comment || tx.onchain_memo || tx.op_kind;
-    const isOut = tx.op_kind === 'expense';
+    const label = tx.comment || tx.onchain_memo || opKindLabel(tx.op_kind);
+    const isOut = tx.op_kind === 'expense' || tx.op_kind === 'burn';
     return `
       <div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;">
-        <div>
-          <div style="font-weight:600;font-size:13px;">${esc(label)}</div>
+        <div style="min-width:0;">
+          <div style="font-weight:600;font-size:13px;overflow-wrap:anywhere;">${esc(label)}</div>
           <div style="font-size:12px;color:var(--text-muted);">${esc(sender ? sender.display_name : shortAddr(tx.sender_addr))} • ${formatDateTime(tx.block_time_utc)}</div>
         </div>
-        <div class="num" style="font-weight:700;color:${isOut ? 'var(--rose-600)' : 'var(--text-main)'};">
-          ${tx.denom === 'ubonus' ? formatUbonus(tx.amount_raw) : (isOut ? '−' : '') + formatUrub(tx.amount_raw)}
+        <div class="num" style="font-weight:700;white-space:nowrap;color:${isOut ? 'var(--rose-600)' : 'var(--text-main)'};">
+          ${(isOut ? '−' : '') + formatAmount(tx.amount_raw, tx.denom)}
         </div>
       </div>
     `;
@@ -696,9 +816,13 @@
       `;
     }
     const members = d.members || [];
-    const me = members.find((m) => m.id === d.user.id) || { rub_balance_urub: 0 };
+    const me = members.find((m) => m.id === d.user.id) || { rub_balance_urub: 0, balances: {} };
     const cfg = d.contract_config || {};
     const others = members.filter((m) => m.id !== d.user.id);
+    const issuedMap = getIssuedCurrencyMap();
+    const availableDenoms = getAvailableDenoms(true);
+    const unissuedDenoms = CURRENCY_ORDER.filter((k) => !issuedMap[k]);
+    const convRates = d.conversion_rates || [];
 
     return `
       <div data-testid="treasury-screen">
@@ -707,6 +831,9 @@
             <div class="kpi-card">
               <div class="kpi-label">Баланс казны (админ)</div>
               <div class="kpi-value num" data-testid="treasury-admin-balance">${formatUrub(me.rub_balance_urub)}</div>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" class="num">
+                ${['uusd', 'ueur', 'ubonus'].filter((k) => issuedMap[k]).map((k) => formatAmount((me.balances && me.balances[k]) || 0, k)).join(' • ')}
+              </div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Общая денежная масса (urub)</div>
@@ -725,6 +852,9 @@
             <div class="kpi-card">
               <div class="kpi-label">Резерв выкупа бонусов</div>
               <div class="kpi-value num" data-testid="reserve-redemption-val">${formatUrub(cfg.bonus_redemption_reserve_urub)}</div>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" class="num">
+                ${convRates.filter((r) => r.denom !== 'urub' && Number(r.redemption_reserve || 0) > 0).map((r) => formatAmount(r.redemption_reserve, r.denom)).join(' • ')}
+              </div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Пул наград (ubonus)</div>
@@ -733,22 +863,110 @@
           </div>
         </div>
 
+        <div class="card" style="margin-bottom:20px;" data-testid="treasury-currencies-card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Валюты в блокчейне FirmaChain (x/token)</div>
+              <div class="card-subtitle">Добавление и выпуск семейных валют RUB, USD, EUR и BONUS напрямую через модуль x/token</div>
+            </div>
+          </div>
+          <div class="currency-list">
+            ${CURRENCY_ORDER.map((denom) => {
+              const meta = CURRENCY_META[denom];
+              const tok = issuedMap[denom];
+              return `
+                <div class="currency-row" data-testid="currency-row-${esc(denom)}">
+                  <div style="min-width:0;">
+                    <div><strong>${esc(meta.symbol)}</strong> — ${esc(tok ? tok.name : meta.name)} <span class="mono" style="font-size:12px;color:var(--text-muted);">(${esc(denom)}, decimal=${tok ? tok.decimal : meta.decimal})</span></div>
+                    <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+                      Статус: <strong data-testid="currency-status-${esc(denom)}">${tok ? 'Выпущена в FirmaChain' : 'Не выпущена'}</strong>
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
+                    <span class="num" style="font-weight:700;" data-testid="currency-supply-${esc(denom)}">${tok ? `Supply: ${formatAmount(tok.total_supply, denom)}` : '—'}</span>
+                    ${
+                      tok
+                        ? `<span class="status-pill done">Активна</span>`
+                        : `<button type="button" class="btn btn-primary btn-sm" data-action="quick-create-currency" data-denom="${esc(denom)}" data-testid="btn-create-currency-${esc(denom)}">Выпустить ${esc(meta.symbol)}</button>`
+                    }
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+          ${
+            unissuedDenoms.length
+              ? `<form id="form-create-currency" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+                   <div class="form-field" style="margin:0;min-width:150px;flex:1;">
+                     <label>Новая валюта</label>
+                     <select class="form-input" name="denom" data-testid="create-currency-select">
+                       ${unissuedDenoms.map((k) => `<option value="${esc(k)}">${esc(CURRENCY_META[k].label)}</option>`).join('')}
+                     </select>
+                   </div>
+                   <div class="form-field" style="margin:0;min-width:150px;flex:1;">
+                     <label>Начальный выпуск (0 = только создать)</label>
+                     <input class="form-input num" name="initial_supply" value="0" data-testid="create-currency-supply" />
+                   </div>
+                   <div class="form-field" style="margin:0;min-width:160px;flex:1;">
+                     <label>Комментарий</label>
+                     <input class="form-input" name="comment" placeholder="Регистрация валюты" data-testid="create-currency-comment" />
+                   </div>
+                   <button type="submit" class="btn btn-primary" data-testid="create-currency-submit">Создать валюту</button>
+                 </form>`
+              : ''
+          }
+        </div>
+
         <div class="two-col-grid">
           <div class="card">
-            <div class="card-header"><div class="card-title">Выпуск валюты себе в казну (MsgMint)</div></div>
+            <div class="card-header"><div class="card-title">Поступление / эмиссия токенов (MsgMint)</div></div>
             <form id="form-mint">
               <div class="form-field">
-                <label>Сумма выпуска, ₽</label>
+                <label>Валюта</label>
+                <select class="form-input" name="denom" data-testid="mint-denom-select">
+                  ${availableDenoms.map((k) => `<option value="${esc(k)}">${esc(CURRENCY_META[k].label)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Получатель</label>
+                <select class="form-input" name="to_user_id" data-testid="mint-to-select">
+                  ${members.map((m) => `<option value="${esc(m.id)}" ${m.id === d.user.id ? 'selected' : ''}>${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Сумма выпуска</label>
                 <input class="form-input num" name="amount" placeholder="50000" data-testid="mint-amount-input" required />
               </div>
               <div class="form-field">
                 <label>Основание / комментарий</label>
                 <input class="form-input" name="comment" placeholder="Бюджет на месяц" data-testid="mint-comment-input" />
               </div>
-              <button type="submit" class="btn btn-amber" data-testid="mint-submit-btn">Выпустить urub</button>
+              <button type="submit" class="btn btn-amber" data-testid="mint-submit-btn">Выпустить токены</button>
             </form>
           </div>
 
+          <div class="card" data-testid="burn-card">
+            <div class="card-header"><div class="card-title">Списание и сжигание токенов (MsgBurn)</div></div>
+            <form id="form-burn">
+              <div class="form-field">
+                <label>Валюта для сжигания</label>
+                <select class="form-input" name="denom" data-testid="burn-denom-select">
+                  ${availableDenoms.map((k) => `<option value="${esc(k)}">${esc(CURRENCY_META[k].label)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Сумма списания</label>
+                <input class="form-input num" name="amount" placeholder="1000" data-testid="burn-amount-input" required />
+              </div>
+              <div class="form-field">
+                <label>Причина списания</label>
+                <input class="form-input" name="comment" placeholder="Изъятие из оборота" data-testid="burn-comment-input" />
+              </div>
+              <button type="submit" class="btn btn-outline" style="border-color:var(--rose-600);color:var(--rose-600);" data-testid="burn-submit-btn">Списать и сжечь</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="two-col-grid" style="margin-top:20px;">
           <div class="card">
             <div class="card-header"><div class="card-title">Пополнение резервов family-core</div></div>
             <form id="form-reserve">
@@ -756,51 +974,59 @@
                 <label>Резервный пул</label>
                 <select class="form-input" name="kind" data-testid="reserve-kind-select">
                   <option value="interest">Резерв процентов по копилкам (₽)</option>
-                  <option value="redemption">Резерв выкупа детских бонусов (₽)</option>
+                  <option value="redemption">Резерв выкупа детских бонусов (₽ / $ / €)</option>
                   <option value="bonus">Пул бонусных баллов для заданий (★)</option>
                 </select>
               </div>
               <div class="form-field">
-                <label>Сумма (₽ для urub, целое число ★ для ubonus)</label>
+                <label>Валюта резерва выкупа</label>
+                <select class="form-input" name="denom" data-testid="reserve-denom-select">
+                  <option value="urub">Рубли (RUB)</option>
+                  <option value="uusd">Доллары (USD)</option>
+                  <option value="ueur">Евро (EUR)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Сумма (единицы валюты, для ★ — целое число)</label>
                 <input class="form-input num" name="amount" placeholder="5000" data-testid="reserve-amount-input" required />
               </div>
               <button type="submit" class="btn btn-emerald" data-testid="reserve-submit-btn">Пополнить резерв</button>
             </form>
           </div>
-        </div>
 
-        <div class="card" style="margin-top:20px;">
-          <div class="card-header">
-            <div>
-              <div class="card-title">Распределение средств «себе → семье»</div>
-              <div class="card-subtitle">Пакетный перевод со счёта администратора членам семьи одной транзакцией</div>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Распределение средств «себе → семье»</div>
+                <div class="card-subtitle">Пакетный перевод со счёта администратора членам семьи одной транзакцией</div>
+              </div>
             </div>
+            <form id="form-distribute">
+              <div class="distribute-list">
+                ${
+                  others.length
+                    ? others
+                        .map(
+                          (m) => `
+                    <div class="distribute-row">
+                      <div>
+                        <strong>${esc(m.display_name)}</strong> <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span>
+                        <div style="font-size:12px;color:var(--text-muted);" class="num">Сейчас: ${formatUrub(m.rub_balance_urub)}</div>
+                      </div>
+                      <input class="form-input num" style="max-width:180px;" name="dist_${esc(m.id)}" placeholder="0.00 ₽" data-testid="dist-input-${esc(m.id)}" />
+                    </div>`
+                        )
+                        .join('')
+                    : '<div style="color:var(--text-muted);font-size:13px;">Добавьте членов семьи в разделе «Управление семьёй».</div>'
+                }
+              </div>
+              <div class="form-field" style="margin-top:12px;">
+                <label>Комментарий к распределению</label>
+                <input class="form-input" name="comment" placeholder="Семейный бюджет" data-testid="distribute-comment-input" />
+              </div>
+              <button type="submit" class="btn btn-primary" data-testid="distribute-submit-btn" ${others.length ? '' : 'disabled'}>Распределить средства</button>
+            </form>
           </div>
-          <form id="form-distribute">
-            <div class="distribute-list">
-              ${
-                others.length
-                  ? others
-                      .map(
-                        (m) => `
-                  <div class="distribute-row">
-                    <div>
-                      <strong>${esc(m.display_name)}</strong> <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span>
-                      <div style="font-size:12px;color:var(--text-muted);" class="num">Сейчас: ${formatUrub(m.rub_balance_urub)}</div>
-                    </div>
-                    <input class="form-input num" style="max-width:180px;" name="dist_${esc(m.id)}" placeholder="0.00 ₽" data-testid="dist-input-${esc(m.id)}" />
-                  </div>`
-                      )
-                      .join('')
-                  : '<div style="color:var(--text-muted);font-size:13px;">Добавьте членов семьи в разделе «Управление семьёй».</div>'
-              }
-            </div>
-            <div class="form-field" style="margin-top:12px;">
-              <label>Комментарий к распределению</label>
-              <input class="form-input" name="comment" placeholder="Семейный бюджет" data-testid="distribute-comment-input" />
-            </div>
-            <button type="submit" class="btn btn-primary" data-testid="distribute-submit-btn" ${others.length ? '' : 'disabled'}>Распределить средства</button>
-          </form>
         </div>
       </div>
     `;
@@ -863,26 +1089,40 @@
         isAdmin
           ? `<div class="card" style="margin-top:20px;">
                <div class="card-header"><div class="card-title">Одноразовые инвайт-коды</div></div>
-               <div class="invite-card-list" data-testid="family-invites-list">
-                 ${
-                   invites.length
-                     ? invites
-                         .map(
-                           (inv) => `
-                       <div class="invite-row">
-                         <div>
-                           <strong class="mono">${esc(inv.code)}</strong>
-                           <span class="member-role-pill ${esc(inv.role)}" style="margin-left:8px;">${roleLabel(inv.role)}</span>
-                         </div>
-                         <div style="font-size:12px;color:var(--text-muted);">
-                           ${inv.used_by ? 'Использован' : `Активен до ${formatDateTime(inv.expires_at_utc)}`}
-                         </div>
-                       </div>`
-                         )
-                         .join('')
-                     : '<div style="color:var(--text-muted);font-size:13px;">Активных инвайт-кодов нет</div>'
-                 }
-               </div>
+                <div class="invite-card-list" data-testid="family-invites-list">
+                  ${
+                    invites.length
+                      ? invites
+                          .map((inv) => {
+                            const inviteUrl = `${window.location.origin}/?invite=${encodeURIComponent(inv.code)}`;
+                            return `
+                        <div class="invite-row" data-testid="invite-row-${esc(inv.code)}">
+                          <div style="min-width:0;">
+                            <div>
+                              <strong class="mono" data-testid="invite-code-${esc(inv.code)}">${esc(inv.code)}</strong>
+                              <span class="member-role-pill ${esc(inv.role)}" style="margin-left:8px;">${roleLabel(inv.role)}</span>
+                            </div>
+                            ${
+                              !inv.used_by
+                                ? `<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:4px;overflow-wrap:anywhere;" data-testid="invite-link-${esc(inv.code)}">${esc(inviteUrl)}</div>`
+                                : ''
+                            }
+                          </div>
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                            ${
+                              inv.used_by
+                                ? '<span style="font-size:12px;color:var(--text-muted);">Использован</span>'
+                                : `<button type="button" class="btn btn-outline btn-sm" data-action="copy-invite-link" data-code="${esc(inv.code)}" data-testid="copy-invite-link-${esc(inv.code)}">Копировать ссылку</button>
+                                   <button type="button" class="btn btn-ghost btn-sm" data-action="copy-invite-code" data-code="${esc(inv.code)}" data-testid="copy-invite-code-${esc(inv.code)}">Копировать код</button>
+                                   <span style="font-size:12px;color:var(--text-muted);">до ${formatDateTime(inv.expires_at_utc)}</span>`
+                            }
+                          </div>
+                        </div>`;
+                          })
+                          .join('')
+                      : '<div style="color:var(--text-muted);font-size:13px;">Активных инвайт-кодов нет</div>'
+                  }
+                </div>
              </div>`
           : ''
       }
@@ -912,9 +1152,15 @@
         <input class="filter-control filter-search" id="tx-search-input" placeholder="Поиск по комментарию или tx hash..." value="${esc(state.txSearch)}" />
         <select class="filter-control" id="tx-kind-filter">
           <option value="all" ${state.txFilterKind === 'all' ? 'selected' : ''}>Все операции</option>
-          <option value="expense" ${state.txFilterKind === 'expense' ? 'selected' : ''}>Внешние траты</option>
-          <option value="transfer" ${state.txFilterKind === 'transfer' ? 'selected' : ''}>Переводы</option>
+          <option value="currency_create" ${state.txFilterKind === 'currency_create' ? 'selected' : ''}>Выпуск валют</option>
           <option value="emission" ${state.txFilterKind === 'emission' ? 'selected' : ''}>Эмиссия</option>
+          <option value="burn" ${state.txFilterKind === 'burn' ? 'selected' : ''}>Списание / сжигание</option>
+          <option value="transfer" ${state.txFilterKind === 'transfer' ? 'selected' : ''}>Переводы</option>
+          <option value="expense" ${state.txFilterKind === 'expense' ? 'selected' : ''}>Внешние траты</option>
+          <option value="bonus_reward" ${state.txFilterKind === 'bonus_reward' ? 'selected' : ''}>Начисление бонусов</option>
+          <option value="task_reward" ${state.txFilterKind === 'task_reward' ? 'selected' : ''}>Награды за задания</option>
+          <option value="rate_update" ${state.txFilterKind === 'rate_update' ? 'selected' : ''}>Изменение курса</option>
+          <option value="bonus_convert" ${state.txFilterKind === 'bonus_convert' ? 'selected' : ''}>Конвертация бонусов</option>
           <option value="vault_deposit" ${state.txFilterKind === 'vault_deposit' ? 'selected' : ''}>Копилка</option>
         </select>
         <button type="button" class="btn btn-primary btn-sm" data-action="open-transfer" data-testid="qa-transfer">Перевод</button>
@@ -922,24 +1168,46 @@
       </div>
 
       <div class="card">
-        <div class="tx-list">
+        <div class="tx-list" data-testid="tx-list">
           ${
             txs.length
               ? txs
                   .map((tx) => {
-                    const key = `${tx.tx_hash}_${tx.msg_index}`;
+                    const evIdx = Number(tx.event_index || 0);
+                    const key = `${tx.tx_hash}_${tx.msg_index}_${evIdx}`;
                     const sender = findMemberByAddr(tx.sender_addr);
                     const rec = findMemberByAddr(tx.recipient_addr);
+                    const signer = tx.updated_by_addr ? findMemberByAddr(tx.updated_by_addr) : null;
                     const cat = catMap[tx.category_id];
                     const isEditComment = state.editingCommentKey === key;
                     const isEditCat = state.editingCatKey === key;
-                    const amtClass = tx.op_kind === 'expense' ? 'expense' : tx.op_kind === 'emission' ? 'mint' : 'transfer';
+                    const isOut = tx.op_kind === 'expense' || tx.op_kind === 'burn';
+                    const amtClass = isOut ? 'expense' : tx.op_kind === 'emission' || tx.op_kind === 'currency_create' || tx.op_kind === 'bonus_reward' ? 'mint' : 'transfer';
+                    const recLabel = rec
+                      ? rec.display_name
+                      : tx.recipient_addr === 'external'
+                      ? 'Внешняя трата'
+                      : tx.recipient_addr === 'burned'
+                      ? 'Сжигание токенов'
+                      : shortAddr(tx.recipient_addr);
+                    const senderLabel = sender
+                      ? sender.display_name
+                      : tx.sender_addr === 'treasury'
+                      ? 'Центробанк (Казна)'
+                      : shortAddr(tx.sender_addr);
+                    const titleText = tx.onchain_memo
+                      ? `${opKindLabel(tx.op_kind)}: ${tx.onchain_memo}`
+                      : opKindLabel(tx.op_kind);
+                    const amountDisplay =
+                      tx.op_kind === 'rate_update'
+                        ? `1 ★ = ${formatAmount(tx.amount_raw, tx.denom)}`
+                        : (isOut ? '−' : '') + formatAmount(tx.amount_raw, tx.denom);
                     return `
-                      <div class="tx-row" data-testid="tx-row-${esc(key)}">
+                      <div class="tx-row" data-testid="tx-row-${esc(key)}" data-op-kind="${esc(tx.op_kind)}">
                         <div class="tx-main">
-                          <div class="tx-title">${esc(tx.onchain_memo || tx.op_kind)}</div>
+                          <div class="tx-title">${esc(titleText)}</div>
                           <div class="tx-meta">
-                            ${esc(sender ? sender.display_name : shortAddr(tx.sender_addr))} → ${esc(rec ? rec.display_name : tx.recipient_addr === 'external' ? 'Внешняя трата' : shortAddr(tx.recipient_addr))}
+                            ${esc(senderLabel)} → ${esc(recLabel)}
                             • Блок #${tx.height} • ${formatDateTime(tx.block_time_utc)}
                           </div>
                         </div>
@@ -947,7 +1215,7 @@
                         <div>
                           ${
                             isEditCat
-                              ? `<select class="inline-input" data-action="save-cat" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-version="${tx.version}" data-comment="${esc(tx.comment)}" data-testid="cat-select-${esc(key)}">
+                              ? `<select class="inline-input" data-action="save-cat" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-event-index="${evIdx}" data-version="${tx.version}" data-comment="${esc(tx.comment)}" data-testid="cat-select-${esc(key)}">
                                    <option value="">Без категории</option>
                                    ${cats.map((c) => `<option value="${esc(c.category_id)}" ${c.category_id === tx.category_id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
                                  </select>`
@@ -962,17 +1230,20 @@
                           ${
                             isEditComment
                               ? `<div class="inline-edit-group">
-                                   <input class="inline-input" id="comment-inp-${esc(key)}" value="${esc(tx.comment || '')}" data-testid="comment-input-${esc(key)}" />
-                                   <button type="button" class="btn btn-primary btn-sm" data-action="save-comment" data-key="${esc(key)}" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-version="${tx.version}" data-cat="${esc(tx.category_id)}" data-testid="comment-save-${esc(key)}">OK</button>
+                                   <input class="inline-input" id="comment-inp-${esc(key)}" value="${esc(tx.comment || '')}" placeholder="Подпись / комментарий..." data-testid="comment-input-${esc(key)}" />
+                                   <button type="button" class="btn btn-primary btn-sm" data-action="save-comment" data-key="${esc(key)}" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-event-index="${evIdx}" data-version="${tx.version}" data-cat="${esc(tx.category_id)}" data-testid="comment-save-${esc(key)}">OK</button>
                                  </div>`
                               : tx.comment
-                              ? `<button type="button" class="tx-comment-text" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-display-${esc(key)}">${esc(tx.comment)}</button>`
-                              : `<button type="button" class="tx-comment-empty" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-add-${esc(key)}">+ Комментарий</button>`
+                              ? `<div class="tx-comment-wrap">
+                                   <button type="button" class="tx-comment-text" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-display-${esc(key)}">${esc(tx.comment)}</button>
+                                   ${tx.updated_by_addr ? `<div class="tx-signer" data-testid="comment-signer-${esc(key)}">Подписал: ${esc(signer ? signer.display_name : shortAddr(tx.updated_by_addr))}</div>` : ''}
+                                 </div>`
+                              : `<button type="button" class="tx-comment-empty" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-add-${esc(key)}">+ Подписать</button>`
                           }
                         </div>
 
                         <div class="tx-amount num ${amtClass}">
-                          ${tx.denom === 'ubonus' ? formatUbonus(tx.amount_raw) : (tx.op_kind === 'expense' ? '−' : '') + formatUrub(tx.amount_raw)}
+                          ${amountDisplay}
                         </div>
                       </div>`;
                   })
@@ -1107,7 +1378,12 @@
     const activeKid = u.role === 'child' ? kids.find((k) => k.id === u.id) : kids.find((k) => k.id === state.selectedKidId) || kids[0];
     const tasks = d.tasks || [];
     const vaults = (d.vaults || []).filter((v) => !v.closed && (!activeKid || v.owner === activeKid.wallet_addr));
-    const cfg = d.contract_config || { urub_per_bonus_num: 1000, bonus_den: 1 };
+    const moneyDenoms = ['urub', 'uusd', 'ueur'];
+    const selectedConvertDenom = moneyDenoms.includes(state.convertDenom) ? state.convertDenom : 'urub';
+    const convEntry = getConversionEntry(selectedConvertDenom);
+    const rateNum = Number(convEntry.amount_per_bonus_num || 0);
+    const rateDen = Number(convEntry.bonus_den || 1) || 1;
+    const previewOut = rateNum > 0 ? Math.floor(10 / rateDen) * rateNum : 0;
 
     const statusLabel = (s) => ({ open: 'Доступно', in_progress: 'В работе', submitted: 'На проверке', approved: 'Выполнено', cancelled: 'Отменено' }[s] || s);
     const statusCls = (s) => (s === 'approved' ? 'done' : s === 'submitted' ? 'pending' : 'available');
@@ -1129,10 +1405,78 @@
         <div>
           <div style="font-size:13px;opacity:0.9;">Бонусный баланс ${activeKid ? `(${esc(activeKid.display_name)})` : ''}</div>
           <div class="bonus-big num" data-testid="kid-bonus-balance">${formatUbonus(activeKid ? activeKid.bonus_balance_ubonus : 0)}</div>
-          <div style="font-size:13px;margin-top:4px;">Карманный счёт: <strong class="num" data-testid="kid-rub-balance">${formatUrub(activeKid ? activeKid.rub_balance_urub : 0)}</strong></div>
+          <div style="font-size:13px;margin-top:4px;">
+            Карманный счёт: <strong class="num" data-testid="kid-rub-balance">${formatUrub(activeKid ? activeKid.rub_balance_urub : 0)}</strong>
+            ${activeKid && activeKid.balances ? ['uusd', 'ueur'].filter((k) => activeKid.balances[k] > 0).map((k) => ` • <strong class="num" data-testid="kid-${esc(k)}-balance">${formatAmount(activeKid.balances[k], k)}</strong>`).join('') : ''}
+          </div>
         </div>
         ${isParent ? `<button type="button" class="btn btn-amber" data-action="open-create-task">+ Создать задание</button>` : ''}
       </div>
+
+      ${
+        isParent
+          ? `<div class="two-col-grid" style="margin-bottom:20px;">
+               <div class="card" data-testid="award-bonus-card">
+                 <div class="card-header">
+                   <div>
+                     <div class="card-title">Начислить бонусы ребёнку с поводом</div>
+                     <div class="card-subtitle">Прямое поощрение on-chain (ExecuteMsg::AwardBonus)</div>
+                   </div>
+                 </div>
+                 <form id="form-award-bonus">
+                   <div class="form-field">
+                     <label>Ребёнок</label>
+                     <select class="form-input" name="child_id" data-testid="award-child-select" required>
+                       ${kids.length ? kids.map((k) => `<option value="${esc(k.id)}" ${activeKid && activeKid.id === k.id ? 'selected' : ''}>${esc(k.display_name)}</option>`).join('') : '<option value="">Сначала добавьте ребёнка</option>'}
+                     </select>
+                   </div>
+                   <div class="form-field">
+                     <label>Количество бонусов (★)</label>
+                     <input class="form-input num" type="number" min="1" step="1" name="amount_ubonus" value="20" data-testid="award-amount-input" required />
+                   </div>
+                   <div class="form-field">
+                     <label>Повод начисления</label>
+                     <input class="form-input" name="reason" id="award-reason-input" placeholder="Например: Хорошее поведение" data-testid="award-reason-input" required />
+                     <div class="chip-row" style="margin-top:8px;">
+                       <button type="button" class="filter-chip" data-action="fill-bonus-reason" data-reason="Хорошее поведение" data-testid="reason-chip-behavior">Хорошее поведение</button>
+                       <button type="button" class="filter-chip" data-action="fill-bonus-reason" data-reason="Мытьё посуды" data-testid="reason-chip-dishes">Мытьё посуды</button>
+                       <button type="button" class="filter-chip" data-action="fill-bonus-reason" data-reason="Уборка комнаты">Уборка комнаты</button>
+                     </div>
+                   </div>
+                   <button type="submit" class="btn btn-amber" style="width:100%;" data-testid="award-bonus-submit" ${kids.length ? '' : 'disabled'}>Начислить бонусы ★</button>
+                 </form>
+               </div>
+
+               <div class="card" data-testid="bonus-rate-card">
+                 <div class="card-header">
+                   <div>
+                     <div class="card-title">Курс конвертации бонусов в валюту</div>
+                     <div class="card-subtitle">Настройка курса on-chain по валютам (RUB / USD / EUR)</div>
+                   </div>
+                 </div>
+                 <form id="form-bonus-rate">
+                   <div class="form-field">
+                     <label>Целевая валюта</label>
+                     <select class="form-input" name="denom" id="rate-denom-select" data-testid="rate-denom-select">
+                       <option value="urub" ${selectedConvertDenom === 'urub' ? 'selected' : ''}>Рубли (RUB)</option>
+                       <option value="uusd" ${selectedConvertDenom === 'uusd' ? 'selected' : ''}>Доллары (USD)</option>
+                       <option value="ueur" ${selectedConvertDenom === 'ueur' ? 'selected' : ''}>Евро (EUR)</option>
+                     </select>
+                   </div>
+                   <div class="form-field">
+                     <label>Сколько единиц валюты за 1 ★ (например, 15.00 ₽ или 1.50 $)</label>
+                     <input class="form-input num" name="amount_per_bonus" value="${rateNum > 0 ? (rateNum / 100).toFixed(2) : '10.00'}" data-testid="rate-amount-input" required />
+                   </div>
+                   <div class="form-field">
+                     <label>Минимальная сумма обмена (★)</label>
+                     <input class="form-input num" type="number" min="1" step="1" name="min_convert_ubonus" value="${esc(convEntry.min_convert_ubonus || '1')}" data-testid="rate-min-input" required />
+                   </div>
+                   <button type="submit" class="btn btn-primary" style="width:100%;" data-testid="rate-submit-btn">Сохранить курс on-chain</button>
+                 </form>
+               </div>
+             </div>`
+          : ''
+      }
 
       <div class="two-col-grid">
         <div class="card">
@@ -1174,25 +1518,35 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">Конвертер бонусов (ubonus → urub)</div>
-              <div class="card-subtitle">Курс: ${cfg.bonus_den || 1} ★ = ${formatUrub(cfg.urub_per_bonus_num || 1000)}</div>
+              <div class="card-title">Конвертер бонусов (ubonus → валюта)</div>
+              <div class="card-subtitle" data-testid="convert-rate-label">
+                Курс: ${rateDen} ★ = ${rateNum > 0 ? formatAmount(rateNum, selectedConvertDenom) : 'не задан'} • Резерв: ${formatAmount(convEntry.redemption_reserve, selectedConvertDenom)}
+              </div>
             </div>
           </div>
           <form id="form-convert" class="converter-box">
+            <div class="form-field">
+              <label>В какую валюту обменять</label>
+              <select class="form-input" name="target_denom" id="convert-denom-select" data-testid="convert-denom-select">
+                <option value="urub" ${selectedConvertDenom === 'urub' ? 'selected' : ''}>Рубли (RUB)</option>
+                <option value="uusd" ${selectedConvertDenom === 'uusd' ? 'selected' : ''}>Доллары (USD)</option>
+                <option value="ueur" ${selectedConvertDenom === 'ueur' ? 'selected' : ''}>Евро (EUR)</option>
+              </select>
+            </div>
             <div class="form-field">
               <label>Сколько бонусов обменять (★)</label>
               <input class="form-input num" type="number" min="1" step="1" name="amount_ubonus" id="convert-bonus-input" value="10" data-testid="convert-bonus-input" required />
             </div>
             <div class="form-field">
-              <label>Куда зачислить рубли</label>
-              <select class="form-input" name="vault_id">
+              <label>Куда зачислить</label>
+              <select class="form-input" name="vault_id" ${selectedConvertDenom !== 'urub' ? 'disabled' : ''}>
                 <option value="">На свободный кошелёк</option>
-                ${vaults.map((v) => `<option value="${v.vault_id}">Сразу в копилку «${esc(v.title)}»</option>`).join('')}
+                ${selectedConvertDenom === 'urub' ? vaults.map((v) => `<option value="${v.vault_id}">Сразу в копилку «${esc(v.title)}»</option>`).join('') : ''}
               </select>
             </div>
             <div class="converter-preview">
               <span>К зачислению:</span>
-              <strong class="num" id="convert-rub-preview" data-testid="convert-rub-preview">${formatUrub(Math.floor(10 / (cfg.bonus_den || 1)) * (cfg.urub_per_bonus_num || 1000))}</strong>
+              <strong class="num" id="convert-rub-preview" data-testid="convert-rub-preview">${formatAmount(previewOut, selectedConvertDenom)}</strong>
             </div>
             <button type="submit" class="btn btn-amber" style="width:100%;margin-top:12px;" data-testid="convert-submit-btn">Обменять бонусы</button>
           </form>
@@ -1337,6 +1691,28 @@
           if (state.dashboard?.user?.wallet_addr) await copyText(state.dashboard.user.wallet_addr);
         } else if (action === 'copy-addr') {
           await copyText(btn.dataset.addr);
+        } else if (action === 'copy-invite-link') {
+          const url = `${window.location.origin}/?invite=${encodeURIComponent(btn.dataset.code || '')}`;
+          await copyText(url, 'Инвайт-ссылка скопирована');
+        } else if (action === 'copy-invite-code') {
+          await copyText(btn.dataset.code || '', 'Инвайт-код скопирован');
+        } else if (action === 'quick-create-currency') {
+          const denom = btn.dataset.denom;
+          const meta = CURRENCY_META[denom];
+          await api('/api/v1/treasury/currencies', {
+            method: 'POST',
+            body: { denom, symbol: meta?.symbol || denom, name: meta?.name || denom, initial_supply: 0 },
+          });
+          showToast(`Валюта ${meta ? meta.symbol : denom} выпущена в FirmaChain`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (action === 'fill-bonus-reason') {
+          const inp = document.getElementById('award-reason-input');
+          if (inp) {
+            inp.value = btn.dataset.reason || '';
+            inp.focus();
+          }
         } else if (action === 'close-modal') {
           closeModal();
         } else if (action === 'open-transfer') {
@@ -1360,7 +1736,14 @@
         } else if (action === 'save-comment') {
           const key = btn.dataset.key;
           const inp = document.getElementById(`comment-inp-${key}`);
-          await saveAnnotation(btn.dataset.txHash, Number(btn.dataset.msgIndex), btn.dataset.cat, inp ? inp.value : '', Number(btn.dataset.version));
+          await saveAnnotation(
+            btn.dataset.txHash,
+            Number(btn.dataset.msgIndex),
+            Number(btn.dataset.eventIndex || 0),
+            btn.dataset.cat,
+            inp ? inp.value : '',
+            Number(btn.dataset.version)
+          );
         } else if (action === 'rep-period') {
           state.reportPeriod = btn.dataset.period;
           await loadReport();
@@ -1434,8 +1817,18 @@
       if (el.id === 'tx-kind-filter') {
         state.txFilterKind = el.value;
         renderScreen();
+      } else if (el.id === 'convert-denom-select' || el.id === 'rate-denom-select') {
+        state.convertDenom = el.value;
+        renderScreen();
       } else if (el.dataset.action === 'save-cat') {
-        await saveAnnotation(el.dataset.txHash, Number(el.dataset.msgIndex), el.value, el.dataset.comment || '', Number(el.dataset.version));
+        await saveAnnotation(
+          el.dataset.txHash,
+          Number(el.dataset.msgIndex),
+          Number(el.dataset.eventIndex || 0),
+          el.value,
+          el.dataset.comment || '',
+          Number(el.dataset.version)
+        );
       }
     });
 
@@ -1445,11 +1838,14 @@
         state.txSearch = el.value;
         renderScreen();
       } else if (el.id === 'convert-bonus-input') {
-        const cfg = state.dashboard?.contract_config || { urub_per_bonus_num: 1000, bonus_den: 1 };
+        const denom = state.convertDenom || 'urub';
+        const entry = getConversionEntry(denom);
+        const num = Number(entry.amount_per_bonus_num || 0);
+        const den = Number(entry.bonus_den || 1) || 1;
         const amt = Math.max(0, parseInt(el.value || '0', 10) || 0);
-        const out = Math.floor(amt / (cfg.bonus_den || 1)) * (cfg.urub_per_bonus_num || 1000);
+        const out = num > 0 ? Math.floor(amt / den) * num : 0;
         const prev = document.getElementById('convert-rub-preview');
-        if (prev) prev.textContent = formatUrub(out);
+        if (prev) prev.textContent = formatAmount(out, denom);
       }
     });
 
@@ -1501,20 +1897,63 @@
           });
           state.authError = '';
           await loadAuthAndRoute();
+        } else if (form.id === 'form-create-currency') {
+          const denom = fd.get('denom') || 'urub';
+          const meta = CURRENCY_META[denom];
+          const rawSup = String(fd.get('initial_supply') || '0').trim();
+          const initialSupply = rawSup === '' || rawSup === '0' ? 0 : parseCurrencyAmount(rawSup, denom);
+          if (initialSupply === null || initialSupply < 0) throw new Error('Введите корректный начальный выпуск');
+          await api('/api/v1/treasury/currencies', {
+            method: 'POST',
+            body: {
+              denom,
+              symbol: meta?.symbol || denom,
+              name: meta?.name || denom,
+              initial_supply: initialSupply,
+              comment: fd.get('comment') || '',
+            },
+          });
+          showToast(`Валюта ${meta ? meta.symbol : denom} создана в FirmaChain`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
         } else if (form.id === 'form-mint') {
-          const amt = parseRubToUrub(fd.get('amount'));
+          const denom = fd.get('denom') || 'urub';
+          const amt = parseCurrencyAmount(fd.get('amount'), denom);
           if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
-          await api('/api/v1/treasury/mint', { method: 'POST', body: { amount_urub: amt, comment: fd.get('comment') || '' } });
-          showToast(`Выпущено ${formatUrub(amt)}`);
+          await api('/api/v1/treasury/mint', {
+            method: 'POST',
+            body: {
+              denom,
+              amount: amt,
+              amount_urub: denom === 'urub' ? amt : 0,
+              to_user_id: fd.get('to_user_id') || '',
+              comment: fd.get('comment') || '',
+            },
+          });
+          showToast(`Выпущено ${formatAmount(amt, denom)}`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-burn') {
+          const denom = fd.get('denom') || 'urub';
+          const amt = parseCurrencyAmount(fd.get('amount'), denom);
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму списания');
+          await api('/api/v1/treasury/burn', {
+            method: 'POST',
+            body: { denom, amount: amt, comment: fd.get('comment') || '' },
+          });
+          showToast(`Списано и сожжено ${formatAmount(amt, denom)}`);
           await refreshDashboard();
           renderChrome();
           renderScreen();
         } else if (form.id === 'form-reserve') {
           const kind = fd.get('kind');
+          const denom = kind === 'redemption' ? (fd.get('denom') || 'urub') : kind === 'bonus' ? 'ubonus' : 'urub';
           const raw = fd.get('amount');
-          const amt = kind === 'bonus' ? parseInt(raw, 10) : parseRubToUrub(raw);
+          const amt = parseCurrencyAmount(raw, denom);
           if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
-          await api('/api/v1/treasury/fund-reserve', { method: 'POST', body: { kind, amount: amt } });
+          await api('/api/v1/treasury/fund-reserve', { method: 'POST', body: { kind, denom, amount: amt } });
           showToast('Резерв пополнен');
           await refreshDashboard();
           renderChrome();
@@ -1534,31 +1973,41 @@
           renderChrome();
           renderScreen();
         } else if (form.id === 'form-transfer') {
-          const amt = parseRubToUrub(fd.get('amount'));
+          const denom = fd.get('denom') || 'urub';
+          const amt = parseCurrencyAmount(fd.get('amount'), denom);
           if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
           await api('/api/v1/txs/transfer', {
             method: 'POST',
-            body: { to_user_id: fd.get('to_user_id'), amount_urub: amt, comment: fd.get('comment') || '' },
-          });
-          closeModal();
-          showToast('Перевод выполнен');
-          await refreshDashboard();
-          renderChrome();
-          renderScreen();
-        } else if (form.id === 'form-expense') {
-          const amt = parseRubToUrub(fd.get('amount'));
-          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
-          await api('/api/v1/txs/expense', {
-            method: 'POST',
             body: {
-              title: fd.get('title') || '',
-              category_id: fd.get('category_id') || 'other',
-              amount_urub: amt,
+              to_user_id: fd.get('to_user_id'),
+              denom,
+              amount: amt,
+              amount_urub: denom === 'urub' ? amt : 0,
               comment: fd.get('comment') || '',
             },
           });
           closeModal();
-          showToast('Трата зафиксирована');
+          showToast(`Перевод ${formatAmount(amt, denom)} выполнен`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-expense') {
+          const denom = fd.get('denom') || 'urub';
+          const amt = parseCurrencyAmount(fd.get('amount'), denom);
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          await api('/api/v1/txs/expense', {
+            method: 'POST',
+            body: {
+              denom,
+              title: fd.get('title') || '',
+              category_id: fd.get('category_id') || 'other',
+              amount: amt,
+              amount_urub: denom === 'urub' ? amt : 0,
+              comment: fd.get('comment') || '',
+            },
+          });
+          closeModal();
+          showToast(`Трата ${formatAmount(amt, denom)} зафиксирована`);
           await refreshDashboard();
           renderChrome();
           renderScreen();
@@ -1617,12 +2066,50 @@
           await refreshDashboard();
           renderChrome();
           renderScreen();
+        } else if (form.id === 'form-award-bonus') {
+          const amt = parseInt(fd.get('amount_ubonus'), 10);
+          const reason = String(fd.get('reason') || '').trim();
+          if (!amt || amt <= 0) throw new Error('Введите положительное количество бонусов');
+          if (!reason) throw new Error('Укажите повод начисления бонусов');
+          await api('/api/v1/bonuses/award', {
+            method: 'POST',
+            body: {
+              child_id: fd.get('child_id'),
+              amount_ubonus: amt,
+              reason,
+            },
+          });
+          showToast(`Начислено ${formatUbonus(amt)} (${reason})`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-bonus-rate') {
+          const denom = fd.get('denom') || 'urub';
+          const num = parseCurrencyAmount(fd.get('amount_per_bonus'), denom);
+          const minConv = parseInt(fd.get('min_convert_ubonus') || '1', 10) || 1;
+          if (!num || num <= 0) throw new Error('Введите корректный курс');
+          await api('/api/v1/bonuses/rate', {
+            method: 'PUT',
+            body: {
+              denom,
+              amount_per_bonus_num: num,
+              bonus_den: 1,
+              min_convert_ubonus: minConv,
+            },
+          });
+          state.convertDenom = denom;
+          showToast(`Курс обновлён: 1 ★ = ${formatAmount(num, denom)}`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
         } else if (form.id === 'form-convert') {
-          const vid = fd.get('vault_id');
+          const targetDenom = fd.get('target_denom') || state.convertDenom || 'urub';
+          const vid = targetDenom === 'urub' ? fd.get('vault_id') : '';
           await api('/api/v1/bonuses/convert', {
             method: 'POST',
             body: {
               amount_ubonus: parseInt(fd.get('amount_ubonus'), 10),
+              target_denom: targetDenom,
               auto_deposit_vault_id: vid ? Number(vid) : null,
             },
           });
@@ -1690,11 +2177,11 @@
     renderScreen();
   }
 
-  async function saveAnnotation(txHash, msgIndex, categoryId, comment, expectedVersion) {
+  async function saveAnnotation(txHash, msgIndex, eventIndex, categoryId, comment, expectedVersion) {
     try {
-      await api(`/api/v1/txs/${encodeURIComponent(txHash)}/${msgIndex}/annotation`, {
+      await api(`/api/v1/txs/${encodeURIComponent(txHash)}/${msgIndex}/${eventIndex}/annotation`, {
         method: 'PUT',
-        body: { category_id: categoryId, comment, expected_version: expectedVersion },
+        body: { event_index: eventIndex, category_id: categoryId, comment, expected_version: expectedVersion },
       });
       state.editingCommentKey = null;
       state.editingCatKey = null;
@@ -1714,6 +2201,7 @@
 
   function openTransferModal() {
     const others = (state.dashboard?.members || []).filter((m) => m.id !== state.dashboard.user.id);
+    const denoms = getAvailableDenoms(true);
     openModal(`
       <h3 style="margin-top:0;">Перевод члену семьи</h3>
       <form id="form-transfer">
@@ -1724,12 +2212,18 @@
           </select>
         </div>
         <div class="form-field">
-          <label>Сумма, ₽</label>
+          <label>Валюта перевода</label>
+          <select class="form-input" name="denom" data-testid="transfer-denom-select">
+            ${denoms.map((k) => `<option value="${esc(k)}">${esc(CURRENCY_META[k].label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Сумма</label>
           <input class="form-input num" name="amount" placeholder="1500.00" data-testid="transfer-amount-input" required />
         </div>
         <div class="form-field">
           <label>Комментарий</label>
-          <input class="form-input" name="comment" placeholder="Карманные на неделю" />
+          <input class="form-input" name="comment" placeholder="Карманные на неделю" data-testid="transfer-comment-input" />
         </div>
         <div style="display:flex;gap:8px;justify-content:flex-end;">
           <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
@@ -1741,6 +2235,7 @@
 
   function openExpenseModal() {
     const cats = (state.dashboard?.categories || []).filter((c) => c.kind === 'expense');
+    const denoms = getAvailableDenoms(false);
     openModal(`
       <h3 style="margin-top:0;">Записать внешнюю трату</h3>
       <form id="form-expense">
@@ -1749,13 +2244,19 @@
           <input class="form-input" name="title" placeholder="Продукты в магазине" data-testid="expense-title-input" required />
         </div>
         <div class="form-field">
+          <label>Валюта</label>
+          <select class="form-input" name="denom" data-testid="expense-denom-select">
+            ${denoms.map((k) => `<option value="${esc(k)}">${esc(CURRENCY_META[k].label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-field">
           <label>Категория</label>
           <select class="form-input" name="category_id" data-testid="expense-category-select">
             ${cats.map((c) => `<option value="${esc(c.category_id)}">${esc(c.title)}</option>`).join('')}
           </select>
         </div>
         <div class="form-field">
-          <label>Сумма, ₽</label>
+          <label>Сумма</label>
           <input class="form-input num" name="amount" placeholder="850.50" data-testid="expense-amount-input" required />
         </div>
         <div class="form-field">

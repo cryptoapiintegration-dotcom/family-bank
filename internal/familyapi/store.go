@@ -91,6 +91,7 @@ type TxLedgerEntry struct {
 type TxAnnotation struct {
 	TxHash        string `json:"tx_hash"`
 	MsgIndex      int    `json:"msg_index"`
+	EventIndex    int    `json:"event_index"`
 	CategoryID    string `json:"category_id"`
 	Comment       string `json:"comment"`
 	TagsJSON      string `json:"tags_json"`
@@ -269,19 +270,21 @@ CREATE INDEX IF NOT EXISTS idx_tx_ledger_height ON tx_ledger(height);
 CREATE TABLE IF NOT EXISTS tx_annotations (
 	tx_hash TEXT NOT NULL,
 	msg_index INTEGER NOT NULL,
+	event_index INTEGER NOT NULL DEFAULT 0,
 	category_id TEXT REFERENCES categories(category_id),
 	comment TEXT NOT NULL DEFAULT '',
 	tags_json TEXT NOT NULL DEFAULT '[]',
 	updated_by_addr TEXT NOT NULL DEFAULT '',
 	updated_at_utc INTEGER NOT NULL,
 	version INTEGER NOT NULL DEFAULT 1,
-	PRIMARY KEY (tx_hash, msg_index)
+	PRIMARY KEY (tx_hash, msg_index, event_index)
 );
 
 CREATE TABLE IF NOT EXISTS tx_annotation_audit (
 	audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
 	tx_hash TEXT NOT NULL,
 	msg_index INTEGER NOT NULL,
+	event_index INTEGER NOT NULL DEFAULT 0,
 	prev_category_id TEXT,
 	new_category_id TEXT,
 	prev_comment TEXT NOT NULL DEFAULT '',
@@ -293,6 +296,7 @@ CREATE TABLE IF NOT EXISTS tx_annotation_audit (
 CREATE TABLE IF NOT EXISTS orphaned_annotations (
 	tx_hash TEXT NOT NULL,
 	msg_index INTEGER NOT NULL,
+	event_index INTEGER NOT NULL DEFAULT 0,
 	category_id TEXT,
 	comment TEXT NOT NULL DEFAULT '',
 	tags_json TEXT NOT NULL DEFAULT '[]',
@@ -300,7 +304,7 @@ CREATE TABLE IF NOT EXISTS orphaned_annotations (
 	updated_at_utc INTEGER NOT NULL,
 	version INTEGER NOT NULL,
 	orphaned_at_utc INTEGER NOT NULL,
-	PRIMARY KEY (tx_hash, msg_index)
+	PRIMARY KEY (tx_hash, msg_index, event_index)
 );
 
 CREATE TABLE IF NOT EXISTS sync_cursor (
@@ -314,6 +318,9 @@ VALUES (1, 0, '', 0);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
+	}
+	if err := s.migrateAnnotationEventIndex(); err != nil {
+		return fmt.Errorf("migrate annotation event_index: %w", err)
 	}
 
 	defaultCats := []Category{
@@ -336,6 +343,99 @@ VALUES (1, 0, '', 0);
 		)
 		if err != nil {
 			return fmt.Errorf("seed category %s: %w", c.CategoryID, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) tableHasColumn(table, column string) (bool, error) {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func (s *Store) migrateAnnotationEventIndex() error {
+	hasAnn, err := s.tableHasColumn("tx_annotations", "event_index")
+	if err != nil {
+		return err
+	}
+	if !hasAnn {
+		stmts := []string{
+			`CREATE TABLE tx_annotations_v2 (
+				tx_hash TEXT NOT NULL,
+				msg_index INTEGER NOT NULL,
+				event_index INTEGER NOT NULL DEFAULT 0,
+				category_id TEXT REFERENCES categories(category_id),
+				comment TEXT NOT NULL DEFAULT '',
+				tags_json TEXT NOT NULL DEFAULT '[]',
+				updated_by_addr TEXT NOT NULL DEFAULT '',
+				updated_at_utc INTEGER NOT NULL,
+				version INTEGER NOT NULL DEFAULT 1,
+				PRIMARY KEY (tx_hash, msg_index, event_index)
+			)`,
+			`INSERT INTO tx_annotations_v2 (tx_hash, msg_index, event_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version)
+			 SELECT tx_hash, msg_index, 0, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version FROM tx_annotations`,
+			`DROP TABLE tx_annotations`,
+			`ALTER TABLE tx_annotations_v2 RENAME TO tx_annotations`,
+		}
+		for _, st := range stmts {
+			if _, err := s.db.Exec(st); err != nil {
+				return err
+			}
+		}
+	}
+	hasAudit, err := s.tableHasColumn("tx_annotation_audit", "event_index")
+	if err != nil {
+		return err
+	}
+	if !hasAudit {
+		if _, err := s.db.Exec(`ALTER TABLE tx_annotation_audit ADD COLUMN event_index INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	hasOrph, err := s.tableHasColumn("orphaned_annotations", "event_index")
+	if err != nil {
+		return err
+	}
+	if !hasOrph {
+		stmts := []string{
+			`CREATE TABLE orphaned_annotations_v2 (
+				tx_hash TEXT NOT NULL,
+				msg_index INTEGER NOT NULL,
+				event_index INTEGER NOT NULL DEFAULT 0,
+				category_id TEXT,
+				comment TEXT NOT NULL DEFAULT '',
+				tags_json TEXT NOT NULL DEFAULT '[]',
+				updated_by_addr TEXT NOT NULL DEFAULT '',
+				updated_at_utc INTEGER NOT NULL,
+				version INTEGER NOT NULL,
+				orphaned_at_utc INTEGER NOT NULL,
+				PRIMARY KEY (tx_hash, msg_index, event_index)
+			)`,
+			`INSERT INTO orphaned_annotations_v2 (tx_hash, msg_index, event_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version, orphaned_at_utc)
+			 SELECT tx_hash, msg_index, 0, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version, orphaned_at_utc FROM orphaned_annotations`,
+			`DROP TABLE orphaned_annotations`,
+			`ALTER TABLE orphaned_annotations_v2 RENAME TO orphaned_annotations`,
+		}
+		for _, st := range stmts {
+			if _, err := s.db.Exec(st); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -717,10 +817,10 @@ func (s *Store) ReconcileRollback(ctx context.Context, nodeHeight int64) error {
 
 	now := time.Now().UTC().Unix()
 	_, err = tx.ExecContext(ctx, `
-		INSERT OR REPLACE INTO orphaned_annotations (tx_hash, msg_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version, orphaned_at_utc)
-		SELECT a.tx_hash, a.msg_index, a.category_id, a.comment, a.tags_json, a.updated_by_addr, a.updated_at_utc, a.version, ?
+		INSERT OR REPLACE INTO orphaned_annotations (tx_hash, msg_index, event_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version, orphaned_at_utc)
+		SELECT a.tx_hash, a.msg_index, a.event_index, a.category_id, a.comment, a.tags_json, a.updated_by_addr, a.updated_at_utc, a.version, ?
 		FROM tx_annotations a
-		WHERE EXISTS (SELECT 1 FROM tx_ledger l WHERE l.tx_hash = a.tx_hash AND l.msg_index = a.msg_index AND l.height > ?)`,
+		WHERE EXISTS (SELECT 1 FROM tx_ledger l WHERE l.tx_hash = a.tx_hash AND l.msg_index = a.msg_index AND l.event_index = a.event_index AND l.height > ?)`,
 		now, nodeHeight,
 	)
 	if err != nil {
@@ -778,7 +878,7 @@ func (s *Store) ListLedger(ctx context.Context, limit int) ([]TxLedgerEntry, err
 			COALESCE(a.category_id, ''), COALESCE(a.comment, ''), COALESCE(a.tags_json, '[]'),
 			COALESCE(a.updated_by_addr, ''), COALESCE(a.updated_at_utc, 0), COALESCE(a.version, 0)
 		FROM tx_ledger l
-		LEFT JOIN tx_annotations a ON a.tx_hash = l.tx_hash AND a.msg_index = l.msg_index
+		LEFT JOIN tx_annotations a ON a.tx_hash = l.tx_hash AND a.msg_index = l.msg_index AND a.event_index = l.event_index
 		ORDER BY l.height DESC, l.block_time_utc DESC, l.msg_index DESC, l.event_index DESC
 		LIMIT ?`, limit,
 	)
@@ -812,6 +912,20 @@ func (s *Store) UpsertAnnotation(
 	editorAddr string,
 	expectedVersion int64,
 ) (*TxAnnotation, error) {
+	return s.UpsertAnnotationEvent(ctx, txHash, msgIndex, 0, categoryID, comment, tagsJSON, editorAddr, expectedVersion)
+}
+
+func (s *Store) UpsertAnnotationEvent(
+	ctx context.Context,
+	txHash string,
+	msgIndex int,
+	eventIndex int,
+	categoryID string,
+	comment string,
+	tagsJSON string,
+	editorAddr string,
+	expectedVersion int64,
+) (*TxAnnotation, error) {
 	if tagsJSON == "" {
 		tagsJSON = "[]"
 	}
@@ -830,27 +944,27 @@ func (s *Store) UpsertAnnotation(
 	var cur TxAnnotation
 	var curCat sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		SELECT tx_hash, msg_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version
-		FROM tx_annotations WHERE tx_hash = ? AND msg_index = ?`,
-		txHash, msgIndex,
-	).Scan(&cur.TxHash, &cur.MsgIndex, &curCat, &cur.Comment, &cur.TagsJSON, &cur.UpdatedByAddr, &cur.UpdatedAtUTC, &cur.Version)
+		SELECT tx_hash, msg_index, event_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version
+		FROM tx_annotations WHERE tx_hash = ? AND msg_index = ? AND event_index = ?`,
+		txHash, msgIndex, eventIndex,
+	).Scan(&cur.TxHash, &cur.MsgIndex, &cur.EventIndex, &curCat, &cur.Comment, &cur.TagsJSON, &cur.UpdatedByAddr, &cur.UpdatedAtUTC, &cur.Version)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		if expectedVersion != 0 {
 			return nil, ErrVersionConflict
 		}
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO tx_annotations (tx_hash, msg_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-			txHash, msgIndex, catVal, comment, tagsJSON, editorAddr, now,
+			INSERT INTO tx_annotations (tx_hash, msg_index, event_index, category_id, comment, tags_json, updated_by_addr, updated_at_utc, version)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+			txHash, msgIndex, eventIndex, catVal, comment, tagsJSON, editorAddr, now,
 		)
 		if err != nil {
 			return nil, err
 		}
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO tx_annotation_audit (tx_hash, msg_index, prev_category_id, new_category_id, prev_comment, new_comment, editor_addr, edited_at_utc)
-			VALUES (?, ?, NULL, ?, '', ?, ?, ?)`,
-			txHash, msgIndex, catVal, comment, editorAddr, now,
+			INSERT INTO tx_annotation_audit (tx_hash, msg_index, event_index, prev_category_id, new_category_id, prev_comment, new_comment, editor_addr, edited_at_utc)
+			VALUES (?, ?, ?, NULL, ?, '', ?, ?, ?)`,
+			txHash, msgIndex, eventIndex, catVal, comment, editorAddr, now,
 		)
 		if err != nil {
 			return nil, err
@@ -861,6 +975,7 @@ func (s *Store) UpsertAnnotation(
 		return &TxAnnotation{
 			TxHash:        txHash,
 			MsgIndex:      msgIndex,
+			EventIndex:    eventIndex,
 			CategoryID:    strings.TrimSpace(categoryID),
 			Comment:       comment,
 			TagsJSON:      tagsJSON,
@@ -881,8 +996,8 @@ func (s *Store) UpsertAnnotation(
 	res, err := tx.ExecContext(ctx, `
 		UPDATE tx_annotations
 		SET category_id = ?, comment = ?, tags_json = ?, updated_by_addr = ?, updated_at_utc = ?, version = version + 1
-		WHERE tx_hash = ? AND msg_index = ? AND version = ?`,
-		catVal, comment, tagsJSON, editorAddr, now, txHash, msgIndex, expectedVersion,
+		WHERE tx_hash = ? AND msg_index = ? AND event_index = ? AND version = ?`,
+		catVal, comment, tagsJSON, editorAddr, now, txHash, msgIndex, eventIndex, expectedVersion,
 	)
 	if err != nil {
 		return nil, err
@@ -893,9 +1008,9 @@ func (s *Store) UpsertAnnotation(
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO tx_annotation_audit (tx_hash, msg_index, prev_category_id, new_category_id, prev_comment, new_comment, editor_addr, edited_at_utc)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		txHash, msgIndex, curCat, catVal, cur.Comment, comment, editorAddr, now,
+		INSERT INTO tx_annotation_audit (tx_hash, msg_index, event_index, prev_category_id, new_category_id, prev_comment, new_comment, editor_addr, edited_at_utc)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		txHash, msgIndex, eventIndex, curCat, catVal, cur.Comment, comment, editorAddr, now,
 	)
 	if err != nil {
 		return nil, err
@@ -907,6 +1022,7 @@ func (s *Store) UpsertAnnotation(
 	return &TxAnnotation{
 		TxHash:        txHash,
 		MsgIndex:      msgIndex,
+		EventIndex:    eventIndex,
 		CategoryID:    strings.TrimSpace(categoryID),
 		Comment:       comment,
 		TagsJSON:      tagsJSON,
@@ -1021,7 +1137,7 @@ func (s *Store) BuildReport(ctx context.Context, period, slice, targetAddr strin
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT l.op_kind, l.sender_addr, l.recipient_addr, l.denom, l.amount_raw, COALESCE(a.category_id, '')
 			FROM tx_ledger l
-			LEFT JOIN tx_annotations a ON a.tx_hash = l.tx_hash AND a.msg_index = l.msg_index
+			LEFT JOIN tx_annotations a ON a.tx_hash = l.tx_hash AND a.msg_index = l.msg_index AND a.event_index = l.event_index
 			WHERE l.block_time_utc >= ? AND l.block_time_utc < ? AND l.denom = ?`,
 			start, end, DefaultRubDenom,
 		)
