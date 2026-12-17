@@ -426,6 +426,19 @@ async function main() {
     const feedText = await cdp.evalVal('document.querySelector(".tx-list")?.textContent || ""');
     assert(feedText.includes('Полить цветы') && feedText.includes('30 ★'), `Expected bonus task reward in feed: ${feedText}`);
     assert(feedText.includes('Убрать письменный стол') && feedText.includes('5.00 $'), `Expected USD task reward in feed: ${feedText}`);
+    const txTitles = await cdp.evalVal(`Array.from(document.querySelectorAll('.tx-list .tx-title')).map((el) => el.textContent.trim())`);
+    assert(
+      txTitles.some((t) => t === 'Награда за задание: Полить цветы'),
+      `Expected exact bonus task title without duplicated prefix, got: ${JSON.stringify(txTitles)}`
+    );
+    assert(
+      txTitles.some((t) => t === 'Награда за задание: Убрать письменный стол'),
+      `Expected exact USD task title without duplicated prefix, got: ${JSON.stringify(txTitles)}`
+    );
+    assert(
+      !txTitles.some((t) => t.includes('Награда за задание: Награда за задание:')),
+      `Duplicated task_reward prefix detected in .tx-title: ${JSON.stringify(txTitles)}`
+    );
 
     const assertTitlesNotClipped = async (label) => {
       const clipped = await cdp.evalVal(`Array.from(document.querySelectorAll('.tx-list .tx-title')).map((el) => ({

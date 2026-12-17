@@ -1468,9 +1468,13 @@
                       : tx.sender_addr === 'treasury'
                       ? 'Центробанк (Казна)'
                       : shortAddr(tx.sender_addr);
-                    const titleText = tx.onchain_memo
-                      ? `${opKindLabel(tx.op_kind)}: ${tx.onchain_memo}`
-                      : opKindLabel(tx.op_kind);
+                    const kindLabel = opKindLabel(tx.op_kind);
+                    const memoText = String(tx.onchain_memo || '').trim();
+                    const titleText = !memoText
+                      ? kindLabel
+                      : memoText === kindLabel || memoText.startsWith(`${kindLabel}:`)
+                      ? memoText
+                      : `${kindLabel}: ${memoText}`;
                     const amountDisplay =
                       tx.op_kind === 'rate_update'
                         ? `1 ★ = ${formatAmount(tx.amount_raw, tx.denom)}`
