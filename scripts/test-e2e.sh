@@ -83,6 +83,26 @@ api_call POST /api/v1/treasury/fund-reserve "$admin_tok" '{"kind":"bonus","amoun
 
 api_call POST /api/v1/txs/transfer "$admin_tok" "{\"to_user_id\":\"${parent_id}\",\"amount_urub\":1000000,\"comment\":\"Семейный бюджет\"}" >/dev/null
 
+# Verify Family IBAN (ISO 13616 / mod-97) resolution and IBAN transfer API branches.
+members_json="$(api_call GET /api/v1/family/members "$admin_tok")"
+parent_iban="$(jq -er --arg pid "$parent_id" '.members[] | select(.id == $pid) | .iban' <<<"$members_json")"
+parent_iban_fmt="$(jq -er --arg pid "$parent_id" '.members[] | select(.id == $pid) | .iban_formatted' <<<"$members_json")"
+[[ "$parent_iban" =~ ^FB[0-9]{2}FMBKRUB0[0-9]{12}$ ]] || { echo "Invalid parent IBAN: $parent_iban" >&2; exit 1; }
+[[ "$parent_iban_fmt" =~ ^FB[0-9]{2}\ FMBK\ RUB0\ [0-9]{4}\ [0-9]{4}\ [0-9]{4}$ ]] || { echo "Invalid formatted IBAN: $parent_iban_fmt" >&2; exit 1; }
+
+resolve_ok="$(api_call GET "/api/v1/iban/resolve?iban=$(jq -rn --arg v "$parent_iban_fmt" '$v|@uri')" "$admin_tok")"
+jq -e --arg pid "$parent_id" '.user_id == $pid and .denom == "urub" and .currency_tag == "RUB0"' <<<"$resolve_ok" >/dev/null
+
+bad_last="$(( (${parent_iban: -1} + 1) % 10 ))"
+bad_iban="${parent_iban:0:23}${bad_last}"
+bad_iban_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${API_URL}/api/v1/txs/transfer" -H "Authorization: Bearer ${admin_tok}" -H "Content-Type: application/json" -d "{\"to_iban\":\"${bad_iban}\",\"amount_raw\":1000}")"
+[ "$bad_iban_code" = "400" ] || { echo "Expected 400 for corrupted IBAN checksum, got $bad_iban_code" >&2; exit 1; }
+
+mismatch_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${API_URL}/api/v1/txs/transfer" -H "Authorization: Bearer ${admin_tok}" -H "Content-Type: application/json" -d "{\"to_iban\":\"${parent_iban}\",\"denom\":\"ubonus\",\"amount_raw\":1000}")"
+[ "$mismatch_code" = "400" ] || { echo "Expected 400 for IBAN currency mismatch, got $mismatch_code" >&2; exit 1; }
+
+api_call POST /api/v1/txs/transfer "$admin_tok" "{\"to_iban\":\"${parent_iban_fmt}\",\"amount_raw\":25000,\"comment\":\"Перевод по IBAN E2E\"}" >/dev/null
+
 exp_json="$(api_call POST /api/v1/txs/expense "$admin_tok" '{"title":"Продукты","category_id":"food","amount_urub":45000,"comment":"Супермаркет"}')"
 exp_hash="$(jq -er '.tx_hash' <<<"$exp_json")"
 

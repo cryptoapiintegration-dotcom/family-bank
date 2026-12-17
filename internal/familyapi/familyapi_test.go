@@ -16,21 +16,24 @@ import (
 )
 
 type mockChainClient struct {
-	height         int64
-	balances       map[string]map[string]int64
-	balancesErr    error
-	supply         map[string]int64
-	tokens         map[string]TokenInfo
-	broadcastCount int
-	lastMemo       string
-	lastMsgs       []sdk.Msg
+	height            int64
+	balances          map[string]map[string]int64
+	balancesErr       error
+	supply            map[string]int64
+	tokens            map[string]TokenInfo
+	tokenDenoms       []string
+	broadcastCount    int
+	lastMemo          string
+	lastMsgs          []sdk.Msg
+	lastBroadcastMsgs []sdk.Msg
 }
 
 func newMockChain() *mockChainClient {
 	return &mockChainClient{
-		height:   10,
-		balances: make(map[string]map[string]int64),
-		supply:   map[string]int64{DefaultRubDenom: 1000000},
+		height:      10,
+		balances:    make(map[string]map[string]int64),
+		supply:      map[string]int64{DefaultRubDenom: 1000000},
+		tokenDenoms: []string{DefaultRubDenom, DefaultBonusDenom},
 	}
 }
 
@@ -79,6 +82,10 @@ func (m *mockChainClient) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 	return out, nil
 }
 
+func (m *mockChainClient) ListTokenDenoms(ctx context.Context) ([]string, error) {
+	return append([]string(nil), m.tokenDenoms...), nil
+}
+
 func (m *mockChainClient) BroadcastMsgs(ctx context.Context, priv *secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error) {
 	return m.BroadcastMultiSignerMsgs(ctx, []*secp256k1.PrivKey{priv}, memo, msgs...)
 }
@@ -88,6 +95,7 @@ func (m *mockChainClient) BroadcastMultiSignerMsgs(ctx context.Context, signers 
 	m.height++
 	m.lastMemo = memo
 	m.lastMsgs = msgs
+	m.lastBroadcastMsgs = append([]sdk.Msg(nil), msgs...)
 	return &TxResult{
 		TxHash: "TXHASH" + string(rune('A'+m.broadcastCount)),
 		Height: m.height,

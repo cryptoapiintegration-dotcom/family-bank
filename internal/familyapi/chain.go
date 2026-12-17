@@ -84,6 +84,7 @@ type ChainClient interface {
 	TotalSupply(ctx context.Context, denom string) (int64, error)
 	TokenExists(ctx context.Context, tokenID string) (bool, error)
 	ListTokens(ctx context.Context) ([]TokenInfo, error)
+	ListTokenDenoms(ctx context.Context) ([]string, error)
 	BroadcastMsgs(ctx context.Context, priv *secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error)
 	BroadcastMultiSignerMsgs(ctx context.Context, signers []*secp256k1.PrivKey, memo string, msgs ...sdk.Msg) (*TxResult, error)
 	SmartQuery(ctx context.Context, contractAddr string, queryObj any, out any) error
@@ -280,6 +281,26 @@ func (c *HTTPChainClient) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 			Owner:       td.Owner,
 			TotalSupply: supply,
 		})
+	}
+	return out, nil
+}
+
+func (c *HTTPChainClient) ListTokenDenoms(ctx context.Context) ([]string, error) {
+	var raw struct {
+		TokenData []struct {
+			TokenID string `json:"tokenID"`
+		} `json:"tokenData"`
+	}
+	if err := c.getJSON(ctx, c.restURL+"/firmachain/firmachain/token/tokenData?pagination.limit=200", &raw); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(raw.TokenData))
+	for _, td := range raw.TokenData {
+		d := strings.ToLower(strings.TrimSpace(td.TokenID))
+		if d == "" || d == "ufct" {
+			continue
+		}
+		out = append(out, d)
 	}
 	return out, nil
 }

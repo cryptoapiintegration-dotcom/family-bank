@@ -88,9 +88,12 @@ type CurrencyConversionEntry struct {
 
 type MemberWithBalances struct {
 	User
-	RubBalance   int64            `json:"rub_balance_urub"`
-	BonusBalance int64            `json:"bonus_balance_ubonus"`
-	Balances     map[string]int64 `json:"balances"`
+	RubBalance    int64             `json:"rub_balance_urub"`
+	BonusBalance  int64             `json:"bonus_balance_ubonus"`
+	Balances      map[string]int64  `json:"balances"`
+	IBAN          string            `json:"iban"`
+	IBANFormatted string            `json:"iban_formatted"`
+	IBANs         map[string]string `json:"ibans"`
 }
 
 type VaultWithPreview struct {
@@ -195,32 +198,65 @@ func (s *Server) queryVaultsWithPreview(ctx context.Context) ([]VaultWithPreview
 	return res, nil
 }
 
+func (s *Server) collectActiveDenoms(ctx context.Context, extraBalances []map[string]int64) ([]string, error) {
+	tokenDenoms, err := s.chain.ListTokenDenoms(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list x/token denoms: %w", err)
+	}
+	raw := make([]string, 0, len(tokenDenoms)+4)
+	raw = append(raw, tokenDenoms...)
+	for _, b := range extraBalances {
+		for denom, amt := range b {
+			if amt != 0 && denom != "" && denom != "ufct" {
+				raw = append(raw, denom)
+			}
+		}
+	}
+	return normalizeFamilyDenoms(raw), nil
+}
+
 func (s *Server) listMembersWithBalances(ctx context.Context) ([]MemberWithBalances, int64, error) {
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	out := make([]MemberWithBalances, 0, len(users))
-	var grandTotal int64
-	for _, u := range users {
+	allBalances := make([]map[string]int64, len(users))
+	for i, u := range users {
 		bals, err := s.chain.Balances(ctx, u.WalletAddr)
 		if err != nil {
 			return nil, 0, fmt.Errorf("chain balances for %s: %w", u.WalletAddr, err)
 		}
+		allBalances[i] = bals
+	}
+	activeDenoms, err := s.collectActiveDenoms(ctx, allBalances)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]MemberWithBalances, 0, len(users))
+	var grandTotal int64
+	for i, u := range users {
+		bals := allBalances[i]
 		rub := bals[DefaultRubDenom]
 		bonus := bals[DefaultBonusDenom]
 		grandTotal += rub
-		filtered := make(map[string]int64, len(bals))
-		for d, v := range bals {
-			if d != "" && d != "ufct" {
-				filtered[d] = v
+		filteredBalances := make(map[string]int64, len(activeDenoms))
+		ibans := make(map[string]string, len(activeDenoms))
+		for _, denom := range activeDenoms {
+			filteredBalances[denom] = bals[denom]
+			if derived, dErr := DeriveIBAN(u.WalletAddr, denom); dErr == nil {
+				ibans[denom] = derived
 			}
 		}
+		primaryIBAN := ibans[DefaultRubDenom]
+
 		out = append(out, MemberWithBalances{
-			User:         u,
-			RubBalance:   rub,
-			BonusBalance: bonus,
-			Balances:     filtered,
+			User:          u,
+			RubBalance:    rub,
+			BonusBalance:  bonus,
+			Balances:      filteredBalances,
+			IBAN:          primaryIBAN,
+			IBANFormatted: FormatIBAN(primaryIBAN),
+			IBANs:         ibans,
 		})
 	}
 	return out, grandTotal, nil
@@ -906,15 +942,63 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"transactions": entries})
 }
 
+func (s *Server) resolveFamilyIBAN(ctx context.Context, rawIBAN string) (*ResolvedIBAN, error) {
+	norm, err := ValidateIBAN(rawIBAN)
+	if err != nil {
+		return nil, err
+	}
+	users, err := s.store.ListUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allBalances := make([]map[string]int64, 0, len(users))
+	for _, u := range users {
+		bals, bErr := s.chain.Balances(ctx, u.WalletAddr)
+		if bErr != nil {
+			return nil, fmt.Errorf("chain balances for %s: %w", u.WalletAddr, bErr)
+		}
+		allBalances = append(allBalances, bals)
+	}
+	denoms, err := s.collectActiveDenoms(ctx, allBalances)
+	if err != nil {
+		return nil, err
+	}
+	return ResolveIBAN(norm, users, denoms)
+}
+
+func (s *Server) handleResolveIBAN(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.URL.Query().Get("iban"))
+	if raw == "" {
+		writeError(w, http.StatusBadRequest, "параметр iban обязателен")
+		return
+	}
+	resolved, err := s.resolveFamilyIBAN(r.Context(), raw)
+	if err != nil {
+		if errors.Is(err, ErrIBANFormat) || errors.Is(err, ErrIBANChecksum) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "счёт с указанным IBAN не найден в семейном банке")
+			return
+		}
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resolved)
+}
+
 func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 	var req struct {
 		ToUserID   string `json:"to_user_id"`
 		ToAddr     string `json:"to_addr"`
+		ToIBAN     string `json:"to_iban"`
 		Denom      string `json:"denom"`
-		Amount     int64  `json:"amount"`
 		AmountUrub int64  `json:"amount_urub"`
+		Amount     int64  `json:"amount"`
+		AmountRaw  int64  `json:"amount_raw"`
 		Comment    string `json:"comment"`
 		CategoryID string `json:"category_id"`
 	}
@@ -922,36 +1006,75 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	amount := req.Amount
-	if amount <= 0 {
-		amount = req.AmountUrub
+	amt := req.AmountRaw
+	if amt <= 0 {
+		amt = req.Amount
 	}
-	if amount <= 0 {
+	if amt <= 0 {
+		amt = req.AmountUrub
+	}
+	if amt <= 0 {
 		writeError(w, http.StatusBadRequest, "сумма перевода должна быть больше 0")
 		return
 	}
-	denom := strings.TrimSpace(req.Denom)
-	if denom == "" {
-		denom = DefaultRubDenom
-	}
-	preset, ok := LookupCurrencyPreset(denom)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "неподдерживаемая валюта перевода: "+denom)
-		return
-	}
-	denom = preset.Denom
 
+	reqDenom := strings.TrimSpace(req.Denom)
+	if reqDenom != "" {
+		if preset, ok := LookupCurrencyPreset(reqDenom); ok {
+			reqDenom = preset.Denom
+		} else {
+			reqDenom = strings.ToLower(reqDenom)
+		}
+	}
+	denom := reqDenom
 	dest := strings.TrimSpace(req.ToAddr)
-	if dest == "" && req.ToUserID != "" {
-		u, err := s.store.GetUserByID(ctx, req.ToUserID)
+	resolvedIBAN := ""
+
+	if strings.TrimSpace(req.ToIBAN) != "" {
+		resolved, err := s.resolveFamilyIBAN(ctx, req.ToIBAN)
 		if err != nil {
-			writeError(w, http.StatusNotFound, "получатель не найден")
+			if errors.Is(err, ErrIBANFormat) || errors.Is(err, ErrIBANChecksum) {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if errors.Is(err, ErrNotFound) {
+				writeError(w, http.StatusNotFound, "счёт с указанным IBAN не найден в семейном банке")
+				return
+			}
+			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		dest = u.WalletAddr
+		if reqDenom != "" && reqDenom != resolved.Denom {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("валюта перевода (%s) не совпадает с валютой счёта IBAN (%s)", reqDenom, resolved.Denom))
+			return
+		}
+		dest = resolved.WalletAddr
+		denom = resolved.Denom
+		resolvedIBAN = resolved.IBAN
+	} else {
+		if dest == "" && req.ToUserID != "" {
+			u, err := s.store.GetUserByID(ctx, req.ToUserID)
+			if err != nil {
+				writeError(w, http.StatusNotFound, "получатель не найден")
+				return
+			}
+			dest = u.WalletAddr
+		}
+		if denom == "" {
+			denom = DefaultRubDenom
+		}
+		if denom == "ufct" {
+			writeError(w, http.StatusBadRequest, "технический токен ufct нельзя переводить через семейный перевод")
+			return
+		}
 	}
-	if dest == "" || dest == cur.WalletAddr {
+
+	if dest == "" {
 		writeError(w, http.StatusBadRequest, "укажите корректного получателя")
+		return
+	}
+	if dest == cur.WalletAddr {
+		writeError(w, http.StatusBadRequest, "нельзя перевести средства на собственный счёт")
 		return
 	}
 
@@ -963,7 +1086,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	msg := &banktypes.MsgSend{
 		FromAddress: cur.WalletAddr,
 		ToAddress:   dest,
-		Amount:      sdk.NewCoins(sdk.NewInt64Coin(denom, amount)),
+		Amount:      sdk.NewCoins(sdk.NewInt64Coin(denom, amt)),
 	}
 	res, err := s.chain.BroadcastMsgs(ctx, priv, req.Comment, msg)
 	if err != nil {
@@ -980,7 +1103,18 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, catID, strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0); annErr != nil {
 		log.Printf("transfer: annotation save warning: %v", annErr)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height, "denom": denom, "amount": amount})
+	resp := map[string]any{
+		"tx_hash":    res.TxHash,
+		"height":     res.Height,
+		"denom":      denom,
+		"amount":     amt,
+		"amount_raw": amt,
+		"to_addr":    dest,
+	}
+	if resolvedIBAN != "" {
+		resp["to_iban"] = resolvedIBAN
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleExpense(w http.ResponseWriter, r *http.Request) {
