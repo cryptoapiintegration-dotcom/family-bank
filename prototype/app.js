@@ -462,6 +462,7 @@
       recipientKind: recipientKind,
       to: normalizedTo,
       currency: curMeta.code,
+      decimals: curMeta.decimals,
       currencyMeta: curMeta,
       amountStr: amtCheck.amountStr,
       amountBase: amtCheck.amountBase,
@@ -2493,7 +2494,7 @@
         ? formatIbanGroups(pendingParsed.to)
         : shortenAddress(pendingParsed.to);
       const amtTitle = pendingParsed.amountNum !== null
-        ? formatCurrencyAmount(pendingParsed.amountNum, pendingParsed.currency, pendingParsed.decimals > 0)
+        ? formatCurrencyAmount(pendingParsed.amountNum, pendingParsed.currency, pendingParsed.currencyMeta.decimals > 0)
         : 'Открытый счёт (' + pendingParsed.currency + ', сумму введёт отправитель)';
       pendingPayBannerHtml =
         '<div class="auth-pending-pay" data-testid="auth-pending-pay-notice">' +
@@ -5004,7 +5005,7 @@
           '"' +
           (code === model.cur.code ? ' selected' : '') +
           '>' +
-          escapeHtml(c.code + ' (' + c.symbol + ') — ' + c.name + ' (' + formatCurrencyAmount(bal, code, false) + ')') +
+          escapeHtml(c.code + ' (' + c.symbol + ') — ' + c.name + ' (' + formatCurrencyAmount(bal, code) + ')') +
           '</option>'
         );
       })
@@ -5487,8 +5488,8 @@
     } else if (resolved.isExternal) {
       warningHtml =
         '<div class="qr-warning-box caution" data-testid="qr-confirm-warning">' +
-        '<strong>Внимание — получатель вне семьи:</strong> адрес <code>' +
-        escapeHtml(shortenAddress(parsed.to)) +
+        '<strong>Внимание — получатель вне семьи:</strong> адрес <code class="mono" style="word-break:break-all;">' +
+        escapeHtml(parsed.recipientKind === 'iban' ? formatIbanGroups(parsed.to) : parsed.to) +
         '</code> не зарегистрирован в вашем семейном банке. Внимательно сверьте реквизиты перед отправкой <code>MsgSend</code>.' +
         '</div>';
     }
@@ -5507,7 +5508,7 @@
       '<div class="qr-currency-bar" data-testid="qr-confirm-currency">' +
       '<div>Отправитель: <strong>' + escapeHtml(active.name) + '</strong> (' + escapeHtml(getRoleTitle(active.role, true)) + ')</div>' +
       '<div class="num">Валюта: <strong>' + escapeHtml(cur.code + ' ' + cur.symbol) + '</strong> • Доступно: <strong>' +
-      escapeHtml(formatCurrencyAmount(senderBal, cur.code, cur.decimals > 0 && senderBal % 1 !== 0)) +
+      escapeHtml(formatCurrencyAmount(senderBal, cur.code)) +
       '</strong></div>' +
       '</div>' +
       warningHtml +
@@ -5873,6 +5874,14 @@
     }
   }
 
+  function replaceCleanScreenUrl(screenOrHash) {
+    if (!window.history || !window.history.replaceState) return;
+    const rawPath = String((window.location && window.location.pathname) || '/');
+    const cleanPath = rawPath.replace(/\/pay\/?$/i, '/') || '/';
+    const targetHash = String(screenOrHash || 'dashboard').replace(/^#/, '');
+    window.history.replaceState(null, '', cleanPath + '#' + targetHash);
+  }
+
   function loginAsMember(memberId, toastMsg, targetScreen) {
     state.isAuthenticated = true;
     state.auth.errorMessage = '';
@@ -5881,9 +5890,7 @@
     setActiveMember(memberId);
     const nextScreen = targetScreen && SCREEN_META[targetScreen] ? targetScreen : 'dashboard';
     state.activeScreen = nextScreen;
-    if (window.history && window.history.replaceState) {
-      window.history.replaceState(null, '', '#' + nextScreen);
-    }
+    replaceCleanScreenUrl(nextScreen);
     render();
     if (toastMsg) showToast(toastMsg);
 
@@ -5900,9 +5907,7 @@
     state.auth.errorMessage = '';
     state.auth.infoMessage = infoMsg || '';
     state.auth.pinBuffer = '';
-    if (window.history && window.history.replaceState) {
-      window.history.replaceState(null, '', '#auth');
-    }
+    replaceCleanScreenUrl('auth');
     render();
   }
 
@@ -5916,9 +5921,7 @@
     state.activeScreen = screen;
     state.editingCommentTxId = null;
     state.editingCategoryTxId = null;
-    if (window.history && window.history.replaceState) {
-      window.history.replaceState(null, '', '#' + screen);
-    }
+    replaceCleanScreenUrl(screen);
     render();
   }
 
@@ -6036,6 +6039,7 @@
       showToast('Сессия завершена');
     } else if (action === 'cancel-pending-pay') {
       clearPendingPayUrl();
+      replaceCleanScreenUrl('auth');
       render();
       showToast('Ожидающий переход по платёжной ссылке отменён');
     } else if (action === 'open-qr-receive') {
@@ -7180,16 +7184,12 @@
         } else {
           clearPendingPayUrl();
           state.auth.errorMessage = parsed.error;
-          if (window.history && window.history.replaceState) {
-            window.history.replaceState(null, '', '#auth');
-          }
+          replaceCleanScreenUrl('auth');
         }
         render();
         return;
       }
-      if (window.history && window.history.replaceState) {
-        window.history.replaceState(null, '', '#' + (state.activeScreen || 'dashboard'));
-      }
+      replaceCleanScreenUrl(state.activeScreen || 'dashboard');
       render();
       if (parsed.ok) {
         openQrConfirmModalFromUrl(incomingPay);
