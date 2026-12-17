@@ -239,9 +239,15 @@ async function main() {
     const childId = childMember.id;
     const adminId = dashInit.user.id;
 
-    // Mint 100.00 USD so parent can pay USD task reward
+    // Ensure USD currency is issued in FirmaChain before minting (PR #6 multicurrency flow)
     await cdp.click('[data-testid="nav-treasury"]');
-    await cdp.waitForSelector('[data-testid="mint-denom-select"]');
+    await cdp.waitForSelector('[data-testid="treasury-currencies-card"]');
+    const needCreateUsd = await cdp.evalVal('Boolean(document.querySelector(\'[data-testid="btn-create-currency-uusd"]\'))');
+    if (needCreateUsd) {
+      await cdp.click('[data-testid="btn-create-currency-uusd"]');
+      await cdp.waitForGone('[data-testid="btn-create-currency-uusd"]');
+    }
+    await cdp.waitForSelector('[data-testid="mint-denom-select"] option[value="uusd"]');
     await cdp.select('[data-testid="mint-denom-select"]', 'uusd');
     await cdp.fill('[data-testid="mint-amount-input"]', '100');
     await cdp.fill('[data-testid="mint-comment-input"]', 'Бюджет USD для заданий');

@@ -600,14 +600,14 @@ func (s *Server) handleCreateCurrency(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 	var req struct {
-		Denom         string `json:"denom"`
-		Symbol        string `json:"symbol"`
-		Name          string `json:"name"`
+		Denom         string  `json:"denom"`
+		Symbol        string  `json:"symbol"`
+		Name          string  `json:"name"`
 		Decimal       *uint64 `json:"decimal"`
-		InitialSupply int64  `json:"initial_supply"`
-		ToUserID      string `json:"to_user_id"`
-		ToAddr        string `json:"to_addr"`
-		Comment       string `json:"comment"`
+		InitialSupply int64   `json:"initial_supply"`
+		ToUserID      string  `json:"to_user_id"`
+		ToAddr        string  `json:"to_addr"`
+		Comment       string  `json:"comment"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1584,6 +1584,10 @@ func (s *Server) handleApproveTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if poolAvail < rewardAmt {
 			shortfall := rewardAmt - poolAvail
+			if err := ensureCurrencyToken(ctx, s.chain, s.boot.TreasuryPriv, s.boot.TreasuryAddr, DefaultBonusDenom); err != nil {
+				writeError(w, http.StatusBadGateway, "не удалось создать токен бонусов: "+err.Error())
+				return
+			}
 			mintMsg := tokentypes.NewMsgMint(s.boot.TreasuryAddr, DefaultBonusDenom, math.NewInt(shortfall), s.boot.TreasuryAddr)
 			fundMsg := &wasmtypes.MsgExecuteContract{
 				Sender:   s.boot.TreasuryAddr,

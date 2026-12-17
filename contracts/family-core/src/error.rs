@@ -58,9 +58,6 @@ pub enum ContractError {
         actual: u64,
     },
 
-    #[error("Reject reason must not be empty")]
-    EmptyReason {},
-
     #[error("Task assignee {address} must have role Child")]
     InvalidAssigneeRole { address: String },
 
