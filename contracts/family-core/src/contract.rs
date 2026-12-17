@@ -11,12 +11,32 @@ use crate::msg::{
     VaultsResponse, WithdrawalPolicyInput,
 };
 use crate::state::{
-    ChildSpendPolicy, Config, ConversionRateConfig, Role, SavingsVault, Task, TaskStatus,
-    WithdrawalPolicy, CHILD_POLICIES, CONFIG, CONVERSION_RATES, MAX_RATE_BPS, REDEMPTION_RESERVES,
-    ROLES, TASKS, VAULTS,
+    ChildSpendPolicy, Config, ConversionRateConfig, Role, SavingsVault, Task, TaskRecurrence,
+    TaskStatus, WithdrawalPolicy, CHILD_POLICIES, CONFIG, CONVERSION_RATES, MAX_RATE_BPS,
+    REDEMPTION_RESERVES, ROLES, TASKS, VAULTS,
 };
 
 const SECONDS_PER_DAY: u64 = 86_400;
+const SECONDS_PER_WEEK: u64 = 604_800;
+const ALLOWED_CURRENCY_DENOMS: [&str; 3] = ["urub", "uusd", "ueur"];
+
+fn is_allowed_reward_denom(config: &Config, denom: &str) -> bool {
+    if denom.is_empty() || denom == "ufct" {
+        return false;
+    }
+    denom == config.bonus_denom
+        || denom == config.rub_denom
+        || ALLOWED_CURRENCY_DENOMS.contains(&denom)
+}
+
+fn recurrence_str(r: TaskRecurrence) -> &'static str {
+    match r {
+        TaskRecurrence::OneTime => "one_time",
+        TaskRecurrence::Daily => "daily",
+        TaskRecurrence::Weekly => "weekly",
+        TaskRecurrence::Repeatable => "repeatable",
+    }
+}
 
 #[entry_point]
 pub fn instantiate(
@@ -124,13 +144,31 @@ pub fn execute(
         ExecuteMsg::CreateTask {
             title,
             description,
+            reward_denom,
+            reward_amount,
             reward_ubonus,
             assignee,
             due_ts,
-        } => exec_create_task(deps, env, info, title, description, reward_ubonus, assignee, due_ts),
+            recurrence,
+        } => exec_create_task(
+            deps,
+            env,
+            info,
+            title,
+            description,
+            reward_denom,
+            reward_amount,
+            reward_ubonus,
+            assignee,
+            due_ts,
+            recurrence,
+        ),
         ExecuteMsg::ClaimTask { task_id } => exec_claim_task(deps, env, info, task_id),
         ExecuteMsg::SubmitTask { task_id, note } => exec_submit_task(deps, env, info, task_id, note),
-        ExecuteMsg::ApproveTask { task_id } => exec_approve_task(deps, env, info, task_id),
+        ExecuteMsg::ApproveTask {
+            task_id,
+            expected_round,
+        } => exec_approve_task(deps, env, info, task_id, expected_round),
         ExecuteMsg::RejectTask { task_id, reason } => {
             exec_reject_task(deps, env, info, task_id, reason)
         }
@@ -595,21 +633,51 @@ fn exec_create_task(
     info: MessageInfo,
     title: String,
     description: String,
-    reward_ubonus: Uint128,
+    reward_denom: Option<String>,
+    reward_amount: Option<Uint128>,
+    reward_ubonus: Option<Uint128>,
     assignee: Option<String>,
     due_ts: Option<u64>,
+    recurrence: TaskRecurrence,
 ) -> Result<Response, ContractError> {
     require_parent(deps.as_ref(), &info.sender)?;
-    if reward_ubonus.is_zero() {
-        return Err(ContractError::ZeroAmount {});
+
+    let mut config = CONFIG.load(deps.storage)?;
+    let denom = match reward_denom {
+        Some(d) if !d.trim().is_empty() => d.trim().to_string(),
+        _ => config.bonus_denom.clone(),
+    };
+    if !is_allowed_reward_denom(&config, &denom) {
+        return Err(ContractError::InvalidRewardDenom { denom });
     }
 
+    let amount = match (reward_amount, reward_ubonus) {
+        (Some(a), _) => a,
+        (None, Some(b)) => b,
+        (None, None) => Uint128::zero(),
+    };
+    if amount.is_zero() {
+        return Err(ContractError::ZeroAmount {});
+    }
+    let task_reward_ubonus = if denom == config.bonus_denom {
+        amount
+    } else {
+        Uint128::zero()
+    };
+
     let assignee_addr = match assignee {
-        Some(a) if !a.is_empty() => Some(deps.api.addr_validate(&a)?),
+        Some(a) if !a.is_empty() => {
+            let validated = deps.api.addr_validate(&a)?;
+            if ROLES.may_load(deps.storage, &validated)? != Some(Role::Child) {
+                return Err(ContractError::InvalidAssigneeRole {
+                    address: validated.to_string(),
+                });
+            }
+            Some(validated)
+        }
         _ => None,
     };
 
-    let mut config = CONFIG.load(deps.storage)?;
     let task_id = config.next_task_id;
     config.next_task_id = config.next_task_id.saturating_add(1);
     CONFIG.save(deps.storage, &config)?;
@@ -625,13 +693,20 @@ fn exec_create_task(
         task_id,
         title: title.clone(),
         description,
-        reward_ubonus,
+        reward_denom: denom.clone(),
+        reward_amount: amount,
+        reward_ubonus: task_reward_ubonus,
+        recurrence,
         creator: info.sender,
+        fixed_assignee: assignee_addr.clone(),
         assignee: assignee_addr.clone(),
         status,
         due_ts,
         submission_note: None,
         reject_reason: None,
+        completed_count: 0,
+        round: 1,
+        last_approved_ts: None,
         created_ts: now,
         updated_ts: now,
     };
@@ -640,7 +715,10 @@ fn exec_create_task(
     let mut ev = Event::new("task_created")
         .add_attribute("task_id", task_id.to_string())
         .add_attribute("title", title)
-        .add_attribute("reward_ubonus", reward_ubonus);
+        .add_attribute("reward_denom", denom)
+        .add_attribute("reward_amount", amount)
+        .add_attribute("reward_ubonus", task_reward_ubonus)
+        .add_attribute("recurrence", recurrence_str(recurrence));
     if let Some(a) = assignee_addr {
         ev = ev.add_attribute("assignee", a);
     }
@@ -719,6 +797,7 @@ fn exec_approve_task(
     env: Env,
     info: MessageInfo,
     task_id: u64,
+    expected_round: Option<u64>,
 ) -> Result<Response, ContractError> {
     require_parent(deps.as_ref(), &info.sender)?;
     let mut task = TASKS
@@ -728,40 +807,104 @@ fn exec_approve_task(
     if task.status != TaskStatus::Submitted {
         return Err(ContractError::InvalidTaskState { task_id });
     }
+    if let Some(exp) = expected_round {
+        if exp != task.round {
+            return Err(ContractError::InvalidTaskRound {
+                task_id,
+                expected: exp,
+                actual: task.round,
+            });
+        }
+    }
     let assignee = task
         .assignee
         .clone()
         .ok_or(ContractError::InvalidTaskState { task_id })?;
 
     let mut config = CONFIG.load(deps.storage)?;
-    if config.bonus_emission_pool_ubonus < task.reward_ubonus {
-        return Err(ContractError::InsufficientBonusPool {
-            available: config.bonus_emission_pool_ubonus,
-            required: task.reward_ubonus,
-        });
+    let is_bonus = task.reward_denom == config.bonus_denom;
+    if is_bonus {
+        if !info.funds.is_empty() {
+            return Err(ContractError::UnexpectedFunds {});
+        }
+        if config.bonus_emission_pool_ubonus < task.reward_amount {
+            return Err(ContractError::InsufficientBonusPool {
+                available: config.bonus_emission_pool_ubonus,
+                required: task.reward_amount,
+            });
+        }
+        config.bonus_emission_pool_ubonus = config
+            .bonus_emission_pool_ubonus
+            .checked_sub(task.reward_amount)
+            .map_err(|_| ContractError::Overflow {})?;
+        CONFIG.save(deps.storage, &config)?;
+    } else {
+        let paid = single_coin(&info, &task.reward_denom)?;
+        if paid != task.reward_amount {
+            return Err(ContractError::InvalidRewardAmount {
+                expected: task.reward_amount,
+                actual: paid,
+            });
+        }
     }
-    config.bonus_emission_pool_ubonus = config
-        .bonus_emission_pool_ubonus
-        .checked_sub(task.reward_ubonus)
-        .map_err(|_| ContractError::Overflow {})?;
-    CONFIG.save(deps.storage, &config)?;
 
-    task.status = TaskStatus::Approved;
-    task.updated_ts = env.block.time.seconds();
+    let approved_round = task.round;
+    let now = env.block.time.seconds();
+    task.completed_count = task.completed_count.saturating_add(1);
+    task.round = task.round.saturating_add(1);
+    task.last_approved_ts = Some(now);
+    task.updated_ts = now;
+
+    match task.recurrence {
+        TaskRecurrence::OneTime => {
+            task.status = TaskStatus::Approved;
+        }
+        TaskRecurrence::Daily | TaskRecurrence::Weekly | TaskRecurrence::Repeatable => {
+            task.submission_note = None;
+            task.reject_reason = None;
+            if let Some(fixed) = task.fixed_assignee.clone() {
+                task.assignee = Some(fixed);
+                task.status = TaskStatus::InProgress;
+            } else {
+                task.assignee = None;
+                task.status = TaskStatus::Open;
+            }
+            if let Some(due) = task.due_ts {
+                let step = match task.recurrence {
+                    TaskRecurrence::Daily => SECONDS_PER_DAY,
+                    TaskRecurrence::Weekly => SECONDS_PER_WEEK,
+                    _ => 0,
+                };
+                if step > 0 {
+                    let mut next_due = due.saturating_add(step);
+                    while next_due <= now {
+                        next_due = next_due.saturating_add(step);
+                    }
+                    task.due_ts = Some(next_due);
+                }
+            }
+        }
+    }
     TASKS.save(deps.storage, task_id, &task)?;
 
     let send_msg = BankMsg::Send {
         to_address: assignee.to_string(),
-        amount: vec![Coin::new(task.reward_ubonus, config.bonus_denom)],
+        amount: vec![Coin::new(task.reward_amount, task.reward_denom.clone())],
     };
 
-    Ok(Response::new().add_message(send_msg).add_event(
-        Event::new("task_approved")
-            .add_attribute("task_id", task_id.to_string())
-            .add_attribute("title", task.title)
-            .add_attribute("assignee", assignee)
-            .add_attribute("reward_ubonus", task.reward_ubonus),
-    ))
+    let mut ev = Event::new("task_approved")
+        .add_attribute("task_id", task_id.to_string())
+        .add_attribute("title", task.title.clone())
+        .add_attribute("assignee", assignee)
+        .add_attribute("approver", info.sender)
+        .add_attribute("reward_denom", task.reward_denom.clone())
+        .add_attribute("reward_amount", task.reward_amount)
+        .add_attribute("round", approved_round.to_string());
+    if is_bonus {
+        ev = ev.add_attribute("reward_ubonus", task.reward_amount);
+    }
+
+    Ok(Response::new().add_message(send_msg).add_event(ev))
 }
 
 fn exec_reject_task(
@@ -772,6 +915,11 @@ fn exec_reject_task(
     reason: Option<String>,
 ) -> Result<Response, ContractError> {
     require_parent(deps.as_ref(), &info.sender)?;
+    let reason_str = reason
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .ok_or(ContractError::EmptyReason {})?;
+
     let mut task = TASKS
         .may_load(deps.storage, task_id)?
         .ok_or(ContractError::TaskNotFound { task_id })?;
@@ -781,12 +929,14 @@ fn exec_reject_task(
     }
 
     task.status = TaskStatus::InProgress;
-    task.reject_reason = reason;
+    task.reject_reason = Some(reason_str.clone());
     task.updated_ts = env.block.time.seconds();
     TASKS.save(deps.storage, task_id, &task)?;
 
     Ok(Response::new().add_event(
-        Event::new("task_rejected").add_attribute("task_id", task_id.to_string()),
+        Event::new("task_rejected")
+            .add_attribute("task_id", task_id.to_string())
+            .add_attribute("reason", reason_str),
     ))
 }
 
@@ -1848,9 +1998,12 @@ mod tests {
             ExecuteMsg::CreateTask {
                 title: "Hack".to_string(),
                 description: "".to_string(),
-                reward_ubonus: Uint128::new(50),
+                reward_denom: None,
+                reward_amount: None,
+                reward_ubonus: Some(Uint128::new(50)),
                 assignee: None,
                 due_ts: None,
+                recurrence: TaskRecurrence::OneTime,
             },
         )
         .unwrap_err();
@@ -1863,9 +2016,12 @@ mod tests {
             ExecuteMsg::CreateTask {
                 title: "Прочитать книгу".to_string(),
                 description: "3 главы".to_string(),
-                reward_ubonus: Uint128::new(50),
+                reward_denom: None,
+                reward_amount: None,
+                reward_ubonus: Some(Uint128::new(50)),
                 assignee: None,
                 due_ts: None,
+                recurrence: TaskRecurrence::OneTime,
             },
         )
         .unwrap();
@@ -1892,7 +2048,10 @@ mod tests {
             deps.as_mut(),
             env.clone(),
             message_info(&child, &[]),
-            ExecuteMsg::ApproveTask { task_id: 1 },
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
         )
         .unwrap_err();
         assert_eq!(err, ContractError::Unauthorized {});
@@ -1901,7 +2060,10 @@ mod tests {
             deps.as_mut(),
             env.clone(),
             message_info(&parent, &[]),
-            ExecuteMsg::ApproveTask { task_id: 1 },
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
         )
         .unwrap();
         assert_eq!(res.messages.len(), 1);
@@ -1910,7 +2072,10 @@ mod tests {
             deps.as_mut(),
             env,
             message_info(&parent, &[]),
-            ExecuteMsg::ApproveTask { task_id: 1 },
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
         )
         .unwrap_err();
         assert_eq!(err2, ContractError::InvalidTaskState { task_id: 1 });
@@ -2241,6 +2406,402 @@ mod tests {
             cosmwasm_std::CosmosMsg::Bank(BankMsg::Burn {
                 amount: vec![Coin::new(250u128, "uusd")],
             })
+        );
+    }
+
+    #[test]
+    fn task_currency_rewards_validation_and_payout() {
+        let (mut deps, parent, child, env) = setup();
+
+        // Technical ufct denom must be rejected.
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Bad denom".to_string(),
+                description: "".to_string(),
+                reward_denom: Some("ufct".to_string()),
+                reward_amount: Some(Uint128::new(100)),
+                reward_ubonus: None,
+                assignee: Some(child.to_string()),
+                due_ts: None,
+                recurrence: TaskRecurrence::OneTime,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ContractError::InvalidRewardDenom {
+                denom: "ufct".to_string()
+            }
+        );
+
+        // Assigning to parent must be rejected.
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Wrong assignee".to_string(),
+                description: "".to_string(),
+                reward_denom: Some("uusd".to_string()),
+                reward_amount: Some(Uint128::new(500)),
+                reward_ubonus: None,
+                assignee: Some(parent.to_string()),
+                due_ts: None,
+                recurrence: TaskRecurrence::OneTime,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ContractError::InvalidAssigneeRole {
+                address: parent.to_string()
+            }
+        );
+
+        // Create USD task for child.
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Помыть посуду".to_string(),
+                description: "Вечером после ужина".to_string(),
+                reward_denom: Some("uusd".to_string()),
+                reward_amount: Some(Uint128::new(500)),
+                reward_ubonus: None,
+                assignee: Some(child.to_string()),
+                due_ts: None,
+                recurrence: TaskRecurrence::OneTime,
+            },
+        )
+        .unwrap();
+
+        let created: Task =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Task { task_id: 1 }).unwrap())
+                .unwrap();
+        assert_eq!(created.reward_denom, "uusd");
+        assert_eq!(created.reward_amount, Uint128::new(500));
+        assert_eq!(created.reward_ubonus, Uint128::zero());
+        assert_eq!(created.round, 1);
+
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::SubmitTask {
+                task_id: 1,
+                note: Some("Всё чисто!".to_string()),
+            },
+        )
+        .unwrap();
+
+        // Approving without funds fails.
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ContractError::InvalidFunds {
+                expected: "uusd".to_string()
+            }
+        );
+
+        // Approving with wrong amount fails.
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(400u128, "uusd")]),
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ContractError::InvalidRewardAmount {
+                expected: Uint128::new(500),
+                actual: Uint128::new(400)
+            }
+        );
+
+        // Approving with exact funds succeeds and forwards to child.
+        let res = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(500u128, "uusd")]),
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(res.messages.len(), 1);
+        assert_eq!(
+            res.messages[0].msg,
+            cosmwasm_std::CosmosMsg::Bank(BankMsg::Send {
+                to_address: child.to_string(),
+                amount: vec![Coin::new(500u128, "uusd")],
+            })
+        );
+        let ev = res.events.iter().find(|e| e.ty == "task_approved").unwrap();
+        assert!(ev.attributes.iter().any(|a| a.key == "title" && a.value == "Помыть посуду"));
+        assert!(ev.attributes.iter().any(|a| a.key == "reward_denom" && a.value == "uusd"));
+        assert!(ev.attributes.iter().any(|a| a.key == "reward_amount" && a.value == "500"));
+        assert!(ev.attributes.iter().any(|a| a.key == "approver" && a.value == parent.to_string()));
+    }
+
+    #[test]
+    fn task_claim_race_reject_reason_and_recurrence() {
+        let (mut deps, parent, child, mut env) = setup();
+        let child2 = deps.api.addr_make("child2");
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::RegisterMember {
+                address: child2.to_string(),
+                role: Role::Child,
+            },
+        )
+        .unwrap();
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(200u128, "ubonus")]),
+            ExecuteMsg::FundBonusPool {},
+        )
+        .unwrap();
+
+        // Open repeatable bonus task with daily due_ts.
+        let initial_due = env.block.time.seconds() + 3600;
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Заправить кровать".to_string(),
+                description: "Каждое утро".to_string(),
+                reward_denom: Some("ubonus".to_string()),
+                reward_amount: Some(Uint128::new(10)),
+                reward_ubonus: None,
+                assignee: None,
+                due_ts: Some(initial_due),
+                recurrence: TaskRecurrence::Daily,
+            },
+        )
+        .unwrap();
+
+        // First child claims; second child gets TaskAlreadyClaimed.
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::ClaimTask { task_id: 1 },
+        )
+        .unwrap();
+        let race_err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child2, &[]),
+            ExecuteMsg::ClaimTask { task_id: 1 },
+        )
+        .unwrap_err();
+        assert_eq!(race_err, ContractError::TaskAlreadyClaimed { task_id: 1 });
+
+        // Child submits.
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::SubmitTask {
+                task_id: 1,
+                note: Some("Сделал".to_string()),
+            },
+        )
+        .unwrap();
+
+        // Reject with empty reason fails.
+        let empty_err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::RejectTask {
+                task_id: 1,
+                reason: Some("   ".to_string()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(empty_err, ContractError::EmptyReason {});
+
+        // Reject with reason moves back to InProgress and keeps assignee.
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::RejectTask {
+                task_id: 1,
+                reason: Some("Поправь подушку".to_string()),
+            },
+        )
+        .unwrap();
+        let rejected: Task =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Task { task_id: 1 }).unwrap())
+                .unwrap();
+        assert_eq!(rejected.status, TaskStatus::InProgress);
+        assert_eq!(rejected.reject_reason, Some("Поправь подушку".to_string()));
+        assert_eq!(rejected.assignee, Some(child.clone()));
+
+        // Resubmit and approve with wrong expected_round -> rejected.
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::SubmitTask {
+                task_id: 1,
+                note: Some("Поправил!".to_string()),
+            },
+        )
+        .unwrap();
+        let bad_round = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(2),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            bad_round,
+            ContractError::InvalidTaskRound {
+                task_id: 1,
+                expected: 2,
+                actual: 1
+            }
+        );
+
+        // Bonus approve with accidental funds must fail.
+        let unexp = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(10u128, "ubonus")]),
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(unexp, ContractError::UnexpectedFunds {});
+
+        // Approve round 1 -> task reopens as Open (since fixed_assignee is None) with shifted due_ts.
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::ApproveTask {
+                task_id: 1,
+                expected_round: Some(1),
+            },
+        )
+        .unwrap();
+        let reopened: Task =
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Task { task_id: 1 }).unwrap())
+                .unwrap();
+        assert_eq!(reopened.status, TaskStatus::Open);
+        assert_eq!(reopened.assignee, None);
+        assert_eq!(reopened.completed_count, 1);
+        assert_eq!(reopened.round, 2);
+        assert_eq!(reopened.submission_note, None);
+        assert_eq!(reopened.reject_reason, None);
+        assert_eq!(reopened.due_ts, Some(initial_due + SECONDS_PER_DAY));
+
+        // Weekly task with fixed_assignee reopens directly to InProgress for the same child.
+        let weekly_due = env.block.time.seconds() + 1000;
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Уборка по субботам".to_string(),
+                description: "Пылесос".to_string(),
+                reward_denom: Some("ueur".to_string()),
+                reward_amount: Some(Uint128::new(300)),
+                reward_ubonus: None,
+                assignee: Some(child.to_string()),
+                due_ts: Some(weekly_due),
+                recurrence: TaskRecurrence::Weekly,
+            },
+        )
+        .unwrap();
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::SubmitTask {
+                task_id: 2,
+                note: Some("Чисто".to_string()),
+            },
+        )
+        .unwrap();
+        env.block.time = Timestamp::from_seconds(weekly_due + 10);
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[Coin::new(300u128, "ueur")]),
+            ExecuteMsg::ApproveTask {
+                task_id: 2,
+                expected_round: Some(1),
+            },
+        )
+        .unwrap();
+        let w_reopened: Task =
+            from_json(query(deps.as_ref(), env, QueryMsg::Task { task_id: 2 }).unwrap()).unwrap();
+        assert_eq!(w_reopened.status, TaskStatus::InProgress);
+        assert_eq!(w_reopened.assignee, Some(child));
+        assert_eq!(w_reopened.round, 2);
+        assert_eq!(w_reopened.due_ts, Some(weekly_due + SECONDS_PER_WEEK));
+    }
+
+    #[test]
+    fn legacy_create_and_approve_json_compat() {
+        let msg: ExecuteMsg = from_json(
+            br#"{"create_task":{"title":"Legacy","description":"d","reward_ubonus":"50","assignee":null,"due_ts":null}}"#,
+        )
+        .unwrap();
+        match msg {
+            ExecuteMsg::CreateTask {
+                reward_denom,
+                reward_amount,
+                reward_ubonus,
+                recurrence,
+                ..
+            } => {
+                assert_eq!(reward_denom, None);
+                assert_eq!(reward_amount, None);
+                assert_eq!(reward_ubonus, Some(Uint128::new(50)));
+                assert_eq!(recurrence, TaskRecurrence::OneTime);
+            }
+            _ => panic!("unexpected variant"),
+        }
+        let app: ExecuteMsg = from_json(br#"{"approve_task":{"task_id":7}}"#).unwrap();
+        assert_eq!(
+            app,
+            ExecuteMsg::ApproveTask {
+                task_id: 7,
+                expected_round: None
+            }
         );
     }
 }

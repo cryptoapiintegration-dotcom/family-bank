@@ -221,6 +221,14 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 			evIdx++
 		case "wasm-task_approved":
 			hasDomainEvent = true
+			taskMemo := strings.TrimSpace(memo)
+			if taskMemo == "" || taskMemo == "approve_task" {
+				if title := strings.TrimSpace(ev.Attributes["title"]); title != "" {
+					taskMemo = "Награда за задание: " + title
+				} else {
+					taskMemo = "Награда за задание"
+				}
+			}
 			out = append(out, TxLedgerEntry{
 				TxHash:        txHash,
 				MsgIndex:      0,
@@ -229,11 +237,11 @@ func classifyEvents(txHash string, height int64, blockHash string, blockTime int
 				BlockHash:     blockHash,
 				BlockTimeUTC:  blockTime,
 				OpKind:        "task_reward",
-				SenderAddr:    ev.Attributes["_contract_address"],
+				SenderAddr:    firstNonEmpty(ev.Attributes["approver"], ev.Attributes["_contract_address"]),
 				RecipientAddr: ev.Attributes["assignee"],
-				Denom:         DefaultBonusDenom,
-				AmountRaw:     ev.Attributes["reward_ubonus"],
-				OnchainMemo:   firstNonEmpty(ev.Attributes["title"], memo),
+				Denom:         firstNonEmpty(ev.Attributes["reward_denom"], DefaultBonusDenom),
+				AmountRaw:     firstNonEmpty(ev.Attributes["reward_amount"], ev.Attributes["reward_ubonus"]),
+				OnchainMemo:   taskMemo,
 			})
 			evIdx++
 		case "wasm-conversion_rate_updated":

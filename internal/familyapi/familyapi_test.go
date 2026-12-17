@@ -15,6 +15,11 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
+type mockBroadcastRecord struct {
+	Memo string
+	Msgs []sdk.Msg
+}
+
 type mockChainClient struct {
 	height            int64
 	balances          map[string]map[string]int64
@@ -26,6 +31,8 @@ type mockChainClient struct {
 	lastMemo          string
 	lastMsgs          []sdk.Msg
 	lastBroadcastMsgs []sdk.Msg
+	broadcasts        []mockBroadcastRecord
+	smartQueryFn      func(queryObj any, out any) error
 }
 
 func newMockChain() *mockChainClient {
@@ -96,6 +103,7 @@ func (m *mockChainClient) BroadcastMultiSignerMsgs(ctx context.Context, signers 
 	m.lastMemo = memo
 	m.lastMsgs = msgs
 	m.lastBroadcastMsgs = append([]sdk.Msg(nil), msgs...)
+	m.broadcasts = append(m.broadcasts, mockBroadcastRecord{Memo: memo, Msgs: msgs})
 	return &TxResult{
 		TxHash: "TXHASH" + string(rune('A'+m.broadcastCount)),
 		Height: m.height,
@@ -105,6 +113,9 @@ func (m *mockChainClient) BroadcastMultiSignerMsgs(ctx context.Context, signers 
 }
 
 func (m *mockChainClient) SmartQuery(ctx context.Context, contractAddr string, queryObj any, out any) error {
+	if m.smartQueryFn != nil {
+		return m.smartQueryFn(queryObj, out)
+	}
 	return nil
 }
 
@@ -568,7 +579,6 @@ func TestInviteAtomicReservationAndChainErrorPropagation(t *testing.T) {
 	}
 }
 
-
 func TestClassifyEventsMulticurrencyAndAllOps(t *testing.T) {
 	// 1. CreateToken with technical 1-unit burn -> single currency_create with amount 0
 	createEvs := []TxEvent{
@@ -782,5 +792,278 @@ func TestMulticurrencyAndBonusEndpoints(t *testing.T) {
 	})
 	if recRate.Code != http.StatusOK {
 		t.Fatalf("update bonus rate failed: %d %s", recRate.Code, recRate.Body.String())
+	}
+}
+
+func TestTasksAPIRewardsAutoFundAndRejectValidation(t *testing.T) {
+	srv, _, chain := newTestServer(t, nil)
+	h := srv.Handler()
+
+	recSetup := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/setup", "", map[string]any{
+		"bank_name":         "Тест",
+		"display_name":      "Папа",
+		"login":             "admin",
+		"password":          "password123",
+		"initial_mint_urub": 100000,
+	})
+	if recSetup.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", recSetup.Code, recSetup.Body.String())
+	}
+	var setupResp struct {
+		Token string `json:"token"`
+		User  User   `json:"user"`
+	}
+	_ = json.Unmarshal(recSetup.Body.Bytes(), &setupResp)
+
+	recChild := doJSONReq(t, h, http.MethodPost, "/api/v1/family/members", setupResp.Token, map[string]any{
+		"display_name": "Дима",
+		"role":         "child",
+		"pin":          "2468",
+	})
+	if recChild.Code != http.StatusCreated {
+		t.Fatalf("create child: %d %s", recChild.Code, recChild.Body.String())
+	}
+	var childResp struct {
+		Member User `json:"member"`
+	}
+	_ = json.Unmarshal(recChild.Body.Bytes(), &childResp)
+
+	recKidLogin := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/kid-login", "", map[string]any{
+		"user_id": childResp.Member.ID,
+		"pin":     "2468",
+	})
+	var kidLoginResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(recKidLogin.Body.Bytes(), &kidLoginResp)
+
+	// Invalid denom ufct rejected
+	recBadDenom := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks", setupResp.Token, map[string]any{
+		"title":         "Bad",
+		"reward_denom":  "ufct",
+		"reward_amount": 10,
+	})
+	if recBadDenom.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for ufct denom, got %d", recBadDenom.Code)
+	}
+
+	// Assigning to parent rejected
+	recBadAssignee := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks", setupResp.Token, map[string]any{
+		"title":         "Parent task",
+		"reward_denom":  "uusd",
+		"reward_amount": 500,
+		"assignee_id":   setupResp.User.ID,
+	})
+	if recBadAssignee.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for parent assignee, got %d", recBadAssignee.Code)
+	}
+
+	// Valid USD recurring task for child
+	recCreate := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks", setupResp.Token, map[string]any{
+		"title":         "Помыть посуду",
+		"description":   "Вечером",
+		"reward_denom":  "uusd",
+		"reward_amount": 500,
+		"assignee_id":   childResp.Member.ID,
+		"recurrence":    "daily",
+	})
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("create task failed: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+
+	// Parent cannot submit child task (403)
+	recParentSubmit := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/1/submit", setupResp.Token, map[string]any{"note": "hi"})
+	if recParentSubmit.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for parent submit, got %d", recParentSubmit.Code)
+	}
+
+	// Child submits
+	recChildSubmit := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/1/submit", kidLoginResp.Token, map[string]any{"note": "Помыл!"})
+	if recChildSubmit.Code != http.StatusOK {
+		t.Fatalf("child submit failed: %d %s", recChildSubmit.Code, recChildSubmit.Body.String())
+	}
+
+	// Reject requires non-empty reason
+	recEmptyReject := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/1/reject", setupResp.Token, map[string]any{"reason": "   "})
+	if recEmptyReject.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty reject reason, got %d", recEmptyReject.Code)
+	}
+	recRejectOK := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/1/reject", setupResp.Token, map[string]any{"reason": "Протри стол"})
+	if recRejectOK.Code != http.StatusOK {
+		t.Fatalf("reject with reason failed: %d %s", recRejectOK.Code, recRejectOK.Body.String())
+	}
+
+	// Configure mock SmartQuery for task 1 (USD) and task 2 (BONUS) and config (pool=10)
+	tasksByID := map[uint64]ContractTask{
+		1: {
+			TaskID:       1,
+			Title:        "Помыть посуду",
+			RewardDenom:  "uusd",
+			RewardAmount: "500",
+			RewardUbonus: "0",
+			Status:       "submitted",
+			Round:        1,
+		},
+		2: {
+			TaskID:       2,
+			Title:        "Убрать комнату",
+			RewardDenom:  "ubonus",
+			RewardAmount: "50",
+			RewardUbonus: "50",
+			Status:       "submitted",
+			Round:        1,
+		},
+	}
+	chain.smartQueryFn = func(queryObj any, out any) error {
+		b, _ := json.Marshal(queryObj)
+		var m map[string]json.RawMessage
+		_ = json.Unmarshal(b, &m)
+		if _, ok := m["config"]; ok {
+			cfg := ContractConfigView{
+				RubDenom:                DefaultRubDenom,
+				BonusDenom:              DefaultBonusDenom,
+				BonusEmissionPoolUbonus: "10",
+			}
+			cb, _ := json.Marshal(cfg)
+			return json.Unmarshal(cb, out)
+		}
+		if rawTask, ok := m["task"]; ok {
+			var q struct {
+				TaskID uint64 `json:"task_id"`
+			}
+			_ = json.Unmarshal(rawTask, &q)
+			if tk, found := tasksByID[q.TaskID]; found {
+				tb, _ := json.Marshal(tk)
+				return json.Unmarshal(tb, out)
+			}
+		}
+		return nil
+	}
+
+	// Approve USD task with insufficient parent balance -> 400
+	chain.balances[setupResp.User.WalletAddr] = map[string]int64{"uusd": 200}
+	recInsuff := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/1/approve", setupResp.Token, nil)
+	if recInsuff.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for insufficient uusd, got %d: %s", recInsuff.Code, recInsuff.Body.String())
+	}
+
+	// Approve USD task with sufficient balance -> 200 and memo contains task title
+	chain.balances[setupResp.User.WalletAddr]["uusd"] = 1000
+	recApproveUSD := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/1/approve", setupResp.Token, nil)
+	if recApproveUSD.Code != http.StatusOK {
+		t.Fatalf("approve USD failed: %d %s", recApproveUSD.Code, recApproveUSD.Body.String())
+	}
+	last := chain.broadcasts[len(chain.broadcasts)-1]
+	if last.Memo != "Награда за задание: Помыть посуду" {
+		t.Fatalf("unexpected approve memo: %q", last.Memo)
+	}
+
+	// Approve BONUS task when pool=10 < 50 -> triggers auto-fund broadcast then approve broadcast
+	beforeCount := len(chain.broadcasts)
+	recApproveBonus := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/2/approve", setupResp.Token, nil)
+	if recApproveBonus.Code != http.StatusOK {
+		t.Fatalf("approve bonus failed: %d %s", recApproveBonus.Code, recApproveBonus.Body.String())
+	}
+	if len(chain.broadcasts) != beforeCount+2 {
+		t.Fatalf("expected 2 broadcasts (auto-fund + approve), got %d", len(chain.broadcasts)-beforeCount)
+	}
+	if chain.broadcasts[beforeCount].Memo != "auto-fund bonus pool" {
+		t.Fatalf("expected auto-fund bonus pool memo, got %q", chain.broadcasts[beforeCount].Memo)
+	}
+	if chain.broadcasts[beforeCount+1].Memo != "Награда за задание: Убрать комнату" {
+		t.Fatalf("unexpected bonus approve memo: %q", chain.broadcasts[beforeCount+1].Memo)
+	}
+}
+
+func TestIndexerTaskRewardAndReportExclusion(t *testing.T) {
+	entries := classifyEvents("HASH1", 10, "BH10", 1700000100, "approve_task", []TxEvent{
+		{
+			Type: "wasm-task_approved",
+			Attributes: map[string]string{
+				"_contract_address": "firma1contract",
+				"approver":          "firma1parent",
+				"assignee":          "firma1child",
+				"title":             "Помыть посуду",
+				"reward_denom":      "uusd",
+				"reward_amount":     "500",
+			},
+		},
+	})
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 ledger entry, got %d", len(entries))
+	}
+	e := entries[0]
+	if e.OpKind != "task_reward" || e.Denom != "uusd" || e.AmountRaw != "500" || e.SenderAddr != "firma1parent" || e.RecipientAddr != "firma1child" {
+		t.Fatalf("unexpected task_reward entry: %+v", e)
+	}
+	if e.OnchainMemo != "Награда за задание: Помыть посуду" {
+		t.Fatalf("expected fallback title memo, got %q", e.OnchainMemo)
+	}
+
+	// Verify transfer indexing allows uusd/ueur and ignores ufct
+	trEntries := classifyEvents("HASH2", 11, "BH11", 1700000200, "usd transfer", []TxEvent{
+		{
+			Type: "transfer",
+			Attributes: map[string]string{
+				"sender":    "firma1parent",
+				"recipient": "firma1child",
+				"amount":    "500uusd,100ufct,250ueur",
+			},
+		},
+	})
+	if len(trEntries) != 2 {
+		t.Fatalf("expected 2 transfer entries (uusd+ueur), got %d", len(trEntries))
+	}
+
+	// Verify BuildReport excludes task_reward in urub from external expenses
+	dir := t.TempDir()
+	store, err := OpenStore(dir + "/rep.db")
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	ctx := context.Background()
+	if err := store.InsertLedgerEntries(ctx, []TxLedgerEntry{
+		{
+			TxHash:        "TXEXP",
+			MsgIndex:      0,
+			EventIndex:    0,
+			Height:        1,
+			BlockHash:     "B1",
+			BlockTimeUTC:  now.Unix(),
+			OpKind:        "expense",
+			SenderAddr:    "firma1parent",
+			RecipientAddr: "external",
+			Denom:         DefaultRubDenom,
+			AmountRaw:     "12000",
+			OnchainMemo:   "Продукты",
+		},
+		{
+			TxHash:        "TXREWARD",
+			MsgIndex:      0,
+			EventIndex:    0,
+			Height:        2,
+			BlockHash:     "B2",
+			BlockTimeUTC:  now.Unix(),
+			OpKind:        "task_reward",
+			SenderAddr:    "firma1parent",
+			RecipientAddr: "firma1child",
+			Denom:         DefaultRubDenom,
+			AmountRaw:     "50000",
+			OnchainMemo:   "Награда за задание: Уборка",
+		},
+	}, 2, "B2"); err != nil {
+		t.Fatalf("InsertLedgerEntries: %v", err)
+	}
+	rep, err := store.BuildReport(ctx, "month", "family", "firma1parent", now, time.UTC)
+	if err != nil {
+		t.Fatalf("BuildReport: %v", err)
+	}
+	if rep.TotalUrub != 12000 {
+		t.Fatalf("expected TotalUrub=12000 (task_reward excluded), got %d", rep.TotalUrub)
+	}
+	if rep.ExcludedInternal != 50000 {
+		t.Fatalf("expected ExcludedInternal=50000, got %d", rep.ExcludedInternal)
 	}
 }

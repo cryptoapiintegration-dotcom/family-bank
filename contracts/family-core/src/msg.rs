@@ -2,7 +2,7 @@ use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{Addr, Uint128, Uint256};
 
 #[allow(unused_imports)]
-use crate::state::{ChildSpendPolicy, Config, Role, SavingsVault, Task, TaskStatus};
+use crate::state::{ChildSpendPolicy, Config, Role, SavingsVault, Task, TaskRecurrence, TaskStatus};
 
 #[cw_serde]
 pub struct InstantiateMsg {
@@ -65,9 +65,16 @@ pub enum ExecuteMsg {
     CreateTask {
         title: String,
         description: String,
-        reward_ubonus: Uint128,
+        #[serde(default)]
+        reward_denom: Option<String>,
+        #[serde(default)]
+        reward_amount: Option<Uint128>,
+        #[serde(default)]
+        reward_ubonus: Option<Uint128>,
         assignee: Option<String>,
         due_ts: Option<u64>,
+        #[serde(default)]
+        recurrence: TaskRecurrence,
     },
     ClaimTask {
         task_id: u64,
@@ -78,6 +85,8 @@ pub enum ExecuteMsg {
     },
     ApproveTask {
         task_id: u64,
+        #[serde(default)]
+        expected_round: Option<u64>,
     },
     RejectTask {
         task_id: u64,

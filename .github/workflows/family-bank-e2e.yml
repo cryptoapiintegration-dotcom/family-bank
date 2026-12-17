@@ -108,6 +108,11 @@ jobs:
           API_PORT: "18080"
         run: ./scripts/test-e2e.sh
 
+      - name: Run browser UI E2E autotest for Tasks tab (1440x920 and 400x850)
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          BASE_URL="http://127.0.0.1:18080" OUT_DIR="out-screenshots" CHROME_BIN="$CHROME_BIN" node scripts/test-tasks-ui.mjs
+
       - name: Capture live Web UI screenshots (1440x920 and 400x850)
         run: |
           CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"

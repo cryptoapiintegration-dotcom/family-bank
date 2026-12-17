@@ -37,13 +37,20 @@ type ContractTask struct {
 	TaskID         uint64  `json:"task_id"`
 	Title          string  `json:"title"`
 	Description    string  `json:"description"`
+	RewardDenom    string  `json:"reward_denom"`
+	RewardAmount   string  `json:"reward_amount"`
 	RewardUbonus   string  `json:"reward_ubonus"`
+	Recurrence     string  `json:"recurrence"`
 	Creator        string  `json:"creator"`
+	FixedAssignee  *string `json:"fixed_assignee"`
 	Assignee       *string `json:"assignee"`
 	Status         string  `json:"status"`
 	DueTS          *uint64 `json:"due_ts"`
 	SubmissionNote *string `json:"submission_note"`
 	RejectReason   *string `json:"reject_reason"`
+	CompletedCount uint64  `json:"completed_count"`
+	Round          uint64  `json:"round"`
+	LastApprovedTS *uint64 `json:"last_approved_ts"`
 	CreatedTS      uint64  `json:"created_ts"`
 	UpdatedTS      uint64  `json:"updated_ts"`
 }
@@ -151,6 +158,19 @@ func (s *Server) queryCurrencyConversion(ctx context.Context, cfgView *ContractC
 		}, nil
 	}
 	return out.Currencies, nil
+}
+
+func (s *Server) queryTask(ctx context.Context, taskID uint64) (*ContractTask, error) {
+	if s.boot.ContractAddr == "" {
+		return nil, ErrNotFound
+	}
+	var out ContractTask
+	if err := s.chain.SmartQuery(ctx, s.boot.ContractAddr, map[string]any{
+		"task": map[string]any{"task_id": taskID},
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (s *Server) queryTasks(ctx context.Context) ([]ContractTask, error) {
@@ -281,6 +301,15 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "chain total supply: "+err.Error())
 		return
 	}
+	usdSupply, _ := s.chain.TotalSupply(ctx, DefaultUsdDenom)
+	eurSupply, _ := s.chain.TotalSupply(ctx, DefaultEurDenom)
+	bonusSupply, _ := s.chain.TotalSupply(ctx, DefaultBonusDenom)
+	totalSupplyByDenom := map[string]int64{
+		DefaultRubDenom:   totalSupply,
+		DefaultUsdDenom:   usdSupply,
+		DefaultEurDenom:   eurSupply,
+		DefaultBonusDenom: bonusSupply,
+	}
 	cfgView, err := s.queryContractConfig(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "contract config: "+err.Error())
@@ -334,22 +363,23 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":              cur,
-		"bank_name":         bankName,
-		"family_timezone":   s.cfg.FamilyTimezone,
-		"grand_total_urub":  grandTotal,
-		"total_supply_urub": totalSupply,
-		"contract_addr":     s.boot.ContractAddr,
-		"contract_config":   cfgView,
-		"currencies":        currencies,
-		"conversion_rates":  convRates,
-		"node":              st,
-		"members":           members,
-		"invites":           invites,
-		"categories":        cats,
-		"transactions":      txs,
-		"tasks":             tasks,
-		"vaults":            vaults,
+		"user":                  cur,
+		"bank_name":             bankName,
+		"family_timezone":       s.cfg.FamilyTimezone,
+		"grand_total_urub":      grandTotal,
+		"total_supply_urub":     totalSupply,
+		"total_supply_by_denom": totalSupplyByDenom,
+		"contract_addr":         s.boot.ContractAddr,
+		"contract_config":       cfgView,
+		"currencies":            currencies,
+		"conversion_rates":      convRates,
+		"node":                  st,
+		"members":               members,
+		"invites":               invites,
+		"categories":            cats,
+		"transactions":          txs,
+		"tasks":                 tasks,
+		"vaults":                vaults,
 	})
 }
 
@@ -803,9 +833,12 @@ func (s *Server) handleTreasuryDistribute(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 	var req struct {
+		Denom     string `json:"denom"`
 		Transfers []struct {
 			ToUserID   string `json:"to_user_id"`
 			ToAddr     string `json:"to_addr"`
+			Denom      string `json:"denom"`
+			Amount     int64  `json:"amount"`
 			AmountUrub int64  `json:"amount_urub"`
 		} `json:"transfers"`
 		Comment string `json:"comment"`
@@ -818,6 +851,14 @@ func (s *Server) handleTreasuryDistribute(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "transfers list is empty")
 		return
 	}
+	defaultDenom := strings.TrimSpace(req.Denom)
+	if defaultDenom == "" {
+		defaultDenom = DefaultRubDenom
+	}
+	if !IsCurrencyDenom(defaultDenom) {
+		writeError(w, http.StatusBadRequest, "denom must be urub, uusd, or ueur")
+		return
+	}
 	priv, err := s.decryptUserKey(cur)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -825,8 +866,20 @@ func (s *Server) handleTreasuryDistribute(w http.ResponseWriter, r *http.Request
 	}
 	msgs := make([]sdk.Msg, 0, len(req.Transfers))
 	for _, t := range req.Transfers {
-		if t.AmountUrub <= 0 {
+		amt := t.Amount
+		if amt <= 0 {
+			amt = t.AmountUrub
+		}
+		if amt <= 0 {
 			continue
+		}
+		denom := strings.TrimSpace(t.Denom)
+		if denom == "" {
+			denom = defaultDenom
+		}
+		if !IsCurrencyDenom(denom) {
+			writeError(w, http.StatusBadRequest, "unsupported transfer denom: "+denom)
+			return
 		}
 		dest := strings.TrimSpace(t.ToAddr)
 		if dest == "" && t.ToUserID != "" {
@@ -843,7 +896,7 @@ func (s *Server) handleTreasuryDistribute(w http.ResponseWriter, r *http.Request
 		msgs = append(msgs, &banktypes.MsgSend{
 			FromAddress: cur.WalletAddr,
 			ToAddress:   dest,
-			Amount:      sdk.NewCoins(sdk.NewInt64Coin(DefaultRubDenom, t.AmountUrub)),
+			Amount:      sdk.NewCoins(sdk.NewInt64Coin(denom, amt)),
 		})
 	}
 	if len(msgs) == 0 {
@@ -1331,26 +1384,74 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title        string `json:"title"`
 		Description  string `json:"description"`
+		RewardDenom  string `json:"reward_denom"`
+		RewardAmount int64  `json:"reward_amount"`
 		RewardUbonus int64  `json:"reward_ubonus"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeAddr string `json:"assignee_addr"`
 		DueTS        *int64 `json:"due_ts"`
+		Recurrence   string `json:"recurrence"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(req.Title) == "" || req.RewardUbonus <= 0 {
-		writeError(w, http.StatusBadRequest, "title and positive reward_ubonus required")
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		writeError(w, http.StatusBadRequest, "укажите название задания")
 		return
 	}
+	rewardDenom := strings.TrimSpace(req.RewardDenom)
+	if rewardDenom == "" {
+		rewardDenom = DefaultBonusDenom
+	}
+	if !IsSupportedRewardDenom(rewardDenom) {
+		writeError(w, http.StatusBadRequest, "неподдерживаемая валюта награды (допустимы ubonus, urub, uusd, ueur)")
+		return
+	}
+	rewardAmount := req.RewardAmount
+	if rewardAmount <= 0 {
+		rewardAmount = req.RewardUbonus
+	}
+	if rewardAmount <= 0 {
+		writeError(w, http.StatusBadRequest, "размер награды должен быть больше 0")
+		return
+	}
+	recurrence := strings.TrimSpace(req.Recurrence)
+	if recurrence == "" {
+		recurrence = "one_time"
+	}
+	switch recurrence {
+	case "one_time", "daily", "weekly", "repeatable":
+	default:
+		writeError(w, http.StatusBadRequest, "recurrence must be one_time, daily, weekly, or repeatable")
+		return
+	}
+
 	var assignee any
 	if strings.TrimSpace(req.AssigneeAddr) != "" {
-		assignee = strings.TrimSpace(req.AssigneeAddr)
-	} else if req.AssigneeID != "" {
-		if u, err := s.store.GetUserByID(ctx, req.AssigneeID); err == nil {
-			assignee = u.WalletAddr
+		addr := strings.TrimSpace(req.AssigneeAddr)
+		u, err := s.store.GetUserByWallet(ctx, addr)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "указанный исполнитель не найден")
+			return
 		}
+		if u.Role != "child" {
+			writeError(w, http.StatusBadRequest, "исполнителем задания может быть только ребёнок")
+			return
+		}
+		assignee = addr
+	} else if strings.TrimSpace(req.AssigneeID) != "" {
+		u, err := s.store.GetUserByID(ctx, strings.TrimSpace(req.AssigneeID))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "указанный ребёнок не найден")
+			return
+		}
+		if u.Role != "child" {
+			writeError(w, http.StatusBadRequest, "исполнителем задания может быть только ребёнок")
+			return
+		}
+		assignee = u.WalletAddr
 	}
 
 	priv, err := s.decryptUserKey(cur)
@@ -1358,13 +1459,20 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	rewardUbonusStr := "0"
+	if rewardDenom == DefaultBonusDenom {
+		rewardUbonusStr = strconv.FormatInt(rewardAmount, 10)
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"create_task": map[string]any{
-			"title":         strings.TrimSpace(req.Title),
+			"title":         title,
 			"description":   strings.TrimSpace(req.Description),
-			"reward_ubonus": strconv.FormatInt(req.RewardUbonus, 10),
+			"reward_denom":  rewardDenom,
+			"reward_amount": strconv.FormatInt(rewardAmount, 10),
+			"reward_ubonus": rewardUbonusStr,
 			"assignee":      assignee,
 			"due_ts":        req.DueTS,
+			"recurrence":    recurrence,
 		},
 	})
 	res, err := s.chain.BroadcastMsgs(ctx, priv, "create task", &wasmtypes.MsgExecuteContract{
@@ -1382,10 +1490,20 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClaimTask(w http.ResponseWriter, r *http.Request) {
+	cur := userFromCtx(r.Context())
+	if cur == nil || cur.Role != "child" {
+		writeError(w, http.StatusForbidden, "брать задания может только ребёнок")
+		return
+	}
 	s.execTaskAction(w, r, "claim_task", nil)
 }
 
 func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
+	cur := userFromCtx(r.Context())
+	if cur == nil || cur.Role != "child" {
+		writeError(w, http.StatusForbidden, "отмечать выполнение задания может только ребёнок")
+		return
+	}
 	var req struct {
 		Note string `json:"note"`
 	}
@@ -1398,19 +1516,114 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleApproveTask(w http.ResponseWriter, r *http.Request) {
-	s.execTaskAction(w, r, "approve_task", nil)
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	taskID, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid task id")
+		return
+	}
+	var req struct {
+		ExpectedRound *uint64 `json:"expected_round"`
+	}
+	_ = decodeJSON(r, &req)
+
+	task, err := s.queryTask(ctx, taskID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "не удалось прочитать задание: "+err.Error())
+		return
+	}
+	rewardDenom := firstNonEmpty(task.RewardDenom, DefaultBonusDenom)
+	rewardAmtStr := firstNonEmpty(task.RewardAmount, task.RewardUbonus)
+	rewardAmt, parseErr := strconv.ParseInt(rewardAmtStr, 10, 64)
+	if parseErr != nil || rewardAmt <= 0 {
+		writeError(w, http.StatusBadRequest, "некорректный размер награды задания")
+		return
+	}
+
+	var expectedRound *uint64
+	if req.ExpectedRound != nil && *req.ExpectedRound > 0 {
+		expectedRound = req.ExpectedRound
+	} else if task.Round > 0 {
+		rCopy := task.Round
+		expectedRound = &rCopy
+	}
+
+	var funds sdk.Coins
+	if rewardDenom == DefaultBonusDenom {
+		cfgView, cfgErr := s.queryContractConfig(ctx)
+		if cfgErr != nil {
+			writeError(w, http.StatusBadGateway, "contract config: "+cfgErr.Error())
+			return
+		}
+		poolAvail, _ := strconv.ParseInt(cfgView.BonusEmissionPoolUbonus, 10, 64)
+		if poolAvail < rewardAmt {
+			shortfall := rewardAmt - poolAvail
+			mintMsg := tokentypes.NewMsgMint(s.boot.TreasuryAddr, DefaultBonusDenom, math.NewInt(shortfall), s.boot.TreasuryAddr)
+			fundMsg := &wasmtypes.MsgExecuteContract{
+				Sender:   s.boot.TreasuryAddr,
+				Contract: s.boot.ContractAddr,
+				Msg:      []byte(`{"fund_bonus_pool":{}}`),
+				Funds:    sdk.NewCoins(sdk.NewInt64Coin(DefaultBonusDenom, shortfall)),
+			}
+			if _, fErr := s.chain.BroadcastMsgs(ctx, s.boot.TreasuryPriv, "auto-fund bonus pool", mintMsg, fundMsg); fErr != nil {
+				writeError(w, http.StatusBadGateway, "не удалось пополнить пул бонусов: "+fErr.Error())
+				return
+			}
+		}
+	} else {
+		bals, bErr := s.chain.Balances(ctx, cur.WalletAddr)
+		if bErr != nil {
+			writeError(w, http.StatusBadGateway, "проверка баланса родителя: "+bErr.Error())
+			return
+		}
+		avail := bals[rewardDenom]
+		if avail < rewardAmt {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Недостаточно средств на счёте для выплаты награды (%s): доступно %d, требуется %d", rewardDenom, avail, rewardAmt))
+			return
+		}
+		funds = sdk.NewCoins(sdk.NewInt64Coin(rewardDenom, rewardAmt))
+	}
+
+	priv, err := s.decryptUserKey(cur)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	body := map[string]any{"task_id": taskID}
+	if expectedRound != nil {
+		body["expected_round"] = *expectedRound
+	}
+	payload, _ := json.Marshal(map[string]any{"approve_task": body})
+	memo := "Награда за задание: " + strings.TrimSpace(task.Title)
+	res, err := s.chain.BroadcastMsgs(ctx, priv, memo, &wasmtypes.MsgExecuteContract{
+		Sender:   cur.WalletAddr,
+		Contract: s.boot.ContractAddr,
+		Msg:      payload,
+		Funds:    funds,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_ = s.indexer.SyncOnce(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{"tx_hash": res.TxHash, "height": res.Height})
 }
 
 func (s *Server) handleRejectTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason string `json:"reason"`
 	}
-	_ = decodeJSON(r, &req)
-	extra := map[string]any{}
-	if strings.TrimSpace(req.Reason) != "" {
-		extra["reason"] = strings.TrimSpace(req.Reason)
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	s.execTaskAction(w, r, "reject_task", extra)
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeError(w, http.StatusBadRequest, "укажите комментарий для возврата на доработку")
+		return
+	}
+	s.execTaskAction(w, r, "reject_task", map[string]any{"reason": reason})
 }
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
