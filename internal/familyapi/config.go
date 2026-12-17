@@ -10,8 +10,22 @@ import (
 
 const (
 	DefaultRubDenom   = "urub"
+	DefaultUsdDenom   = "uusd"
+	DefaultEurDenom   = "ueur"
 	DefaultBonusDenom = "ubonus"
 )
+
+func IsCurrencyDenom(denom string) bool {
+	return denom == DefaultRubDenom || denom == DefaultUsdDenom || denom == DefaultEurDenom
+}
+
+func IsSupportedRewardDenom(denom string) bool {
+	return denom == DefaultBonusDenom || IsCurrencyDenom(denom)
+}
+
+func IsFamilyDenom(denom string) bool {
+	return IsSupportedRewardDenom(denom)
+}
 
 type Config struct {
 	ListenAddr         string

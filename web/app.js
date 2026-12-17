@@ -26,6 +26,8 @@
 
     selectedKidId: '',
     selectedVaultId: null,
+    taskFilter: 'all',
+    taskChildFilter: '',
     busyText: '',
     memberIbanDenom: {},
     transferResolveSeq: 0,
@@ -34,11 +36,12 @@
 
   const SCREEN_META = {
     dashboard: ['Семейные балансы и обзор', 'Общий бюджет семьи, счета родителей и детей, быстрые операции'],
-    treasury: ['Центробанк • Эмиссия', 'Выпуск семейного рубля (urub), распределение и резервы family-core'],
+    treasury: ['Центробанк • Эмиссия', 'Выпуск валют (RUB, USD, EUR), распределение и резервы family-core'],
     family: ['Управление семьёй', 'Участники, привязанные кошельки FirmaChain, инвайт-коды и детские PIN'],
     transactions: ['Лента транзакций', 'Индексированные операции чейна и редактируемые категории/комментарии в SQLite WAL'],
     reports: ['Отчёты и траты', 'Аналитика за неделю, месяц и год с автоматическим исключением внутренних переводов'],
-    kids: ['Детский кабинет', 'Задания, начисление бонусов ubonus и конвертация в рубли или копилку'],
+    tasks: ['Задания', 'Создание, выполнение с комментариями, приёмка и выплаты в бонусах и валютах FirmaChain'],
+    kids: ['Детский кабинет', 'Балансы ребёнка, конвертация бонусов ubonus → urub и сводка заданий'],
     piggy: ['Копилка с %', 'Календарные проценты Actual/365 Fixed, устойчивые к простоям узла Raspberry Pi'],
   };
 
@@ -49,6 +52,13 @@
     ubonus: { symbol: 'BONUS', sign: '★', name: 'Family Bonus', decimal: 0, label: 'Бонусы (BONUS)' },
   };
   const CURRENCY_ORDER = ['urub', 'uusd', 'ueur', 'ubonus'];
+
+  const DENOM_META = {
+    ubonus: { code: 'BONUS', symbol: '★', decimals: 0, label: 'Бонусы (BONUS ★)' },
+    urub: { code: 'RUB', symbol: '₽', decimals: 2, label: 'Рубли (RUB ₽)' },
+    uusd: { code: 'USD', symbol: '$', decimals: 2, label: 'Доллары (USD $)' },
+    ueur: { code: 'EUR', symbol: '€', decimals: 2, label: 'Евро (EUR €)' },
+  };
 
   const OP_KIND_LABELS = {
     currency_create: 'Выпуск новой валюты',
@@ -150,25 +160,44 @@
     return state.inviteCodePrefill || '';
   }
 
-  function parseRubToUrub(raw) {
+  function parseDecimalToMinor(raw) {
     const s = String(raw || '').trim().replace(/\s+/g, '').replace(',', '.');
     if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
     const parts = s.split('.');
-    const rub = BigInt(parts[0]);
-    const kop = parts[1] ? BigInt(parts[1].padEnd(2, '0')) : 0n;
-    const total = rub * 100n + kop;
+    const whole = BigInt(parts[0]);
+    const frac = parts[1] ? BigInt(parts[1].padEnd(2, '0')) : 0n;
+    const total = whole * 100n + frac;
     if (total > BigInt(Number.MAX_SAFE_INTEGER)) return null;
     return Number(total);
   }
 
-  function formatUrub(urub) {
-    const n = Number(urub || 0);
+  function parseRubToUrub(raw) {
+    return parseDecimalToMinor(raw);
+  }
+
+  function parseAmountToBase(raw, denom) {
+    if (denom === 'ubonus') {
+      const s = String(raw || '').trim().replace(/\s+/g, '');
+      if (!/^\d+$/.test(s)) return null;
+      const v = BigInt(s);
+      if (v <= 0n || v > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+      return Number(v);
+    }
+    return parseDecimalToMinor(raw);
+  }
+
+  function formatDecimalCurrency(minor, symbol) {
+    const n = Number(minor || 0);
     const neg = n < 0;
     const abs = Math.abs(Math.trunc(n));
-    const rub = Math.floor(abs / 100);
-    const kop = abs % 100;
-    const rubStr = rub.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-    return `${neg ? '−' : ''}${rubStr}.${String(kop).padStart(2, '0')} ₽`;
+    const whole = Math.floor(abs / 100);
+    const frac = abs % 100;
+    const wholeStr = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return `${neg ? '−' : ''}${wholeStr}.${String(frac).padStart(2, '0')} ${symbol}`;
+  }
+
+  function formatUrub(urub) {
+    return formatDecimalCurrency(urub, '₽');
   }
 
   function formatUbonus(v) {
@@ -300,6 +329,45 @@
       iban: raw,
       formatted: raw ? formatIban(raw) : '—',
     };
+  }
+
+  function formatDenomAmount(amountRaw, denom) {
+    const d = denom || 'urub';
+    if (d === 'ubonus') return formatUbonus(amountRaw);
+    const meta = DENOM_META[d];
+    if (meta) return formatDecimalCurrency(amountRaw, meta.symbol);
+    return `${amountRaw} ${d}`;
+  }
+
+  function taskRewardDenom(t) {
+    return t.reward_denom || 'ubonus';
+  }
+
+  function taskRewardAmount(t) {
+    return t.reward_amount || t.reward_ubonus || '0';
+  }
+
+  function recurrenceLabel(r) {
+    return (
+      {
+        one_time: 'Разовое',
+        daily: 'Ежедневно',
+        weekly: 'Еженедельно',
+        repeatable: 'Повторяемое',
+      }[r || 'one_time'] || 'Разовое'
+    );
+  }
+
+  function taskStatusLabel(s) {
+    return (
+      {
+        open: 'Доступно',
+        in_progress: 'В работе',
+        submitted: 'На проверке',
+        approved: 'Выполнено',
+        cancelled: 'Отменено',
+      }[s] || s
+    );
   }
 
   function shortAddr(addr) {
@@ -727,6 +795,12 @@
     document.getElementById('nav-item-treasury').hidden = u.role !== 'admin';
     document.getElementById('nav-family-badge').textContent = String((d.members || []).length);
     const openTasks = (d.tasks || []).filter((t) => t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted').length;
+    const reviewTasks = (d.tasks || []).filter((t) => t.status === 'submitted').length;
+    const tasksBadgeEl = document.getElementById('nav-tasks-badge');
+    if (tasksBadgeEl) {
+      const badgeCount = u.role === 'child' ? openTasks : reviewTasks > 0 ? reviewTasks : openTasks;
+      tasksBadgeEl.textContent = String(badgeCount);
+    }
     document.getElementById('nav-kids-badge').textContent = String(openTasks);
 
     document.querySelectorAll('.nav-btn').forEach((btn) => {
@@ -776,6 +850,9 @@
         break;
       case 'reports':
         root.innerHTML = renderReports();
+        break;
+      case 'tasks':
+        root.innerHTML = renderTasks();
         break;
       case 'kids':
         root.innerHTML = renderKids();
@@ -860,10 +937,10 @@
               <div class="qa-title">Записать трату</div>
               <div class="qa-desc">Внешний расход</div>
             </button>
-            <button type="button" class="qa-btn" data-action="go-screen" data-screen="kids">
+            <button type="button" class="qa-btn" data-action="go-screen" data-screen="tasks">
               <div class="qa-icon" style="background:#fef3c7;color:#b45309;">★</div>
-              <div class="qa-title">Задания и бонусы</div>
-              <div class="qa-desc">Детский кабинет</div>
+              <div class="qa-title">Задания и награды</div>
+              <div class="qa-desc">Бонусы и RUB/USD/EUR</div>
             </button>
             <button type="button" class="qa-btn" data-action="go-screen" data-screen="piggy">
               <div class="qa-icon" style="background:#d1fae5;color:#047857;">%</div>
@@ -1391,9 +1468,13 @@
                       : tx.sender_addr === 'treasury'
                       ? 'Центробанк (Казна)'
                       : shortAddr(tx.sender_addr);
-                    const titleText = tx.onchain_memo
-                      ? `${opKindLabel(tx.op_kind)}: ${tx.onchain_memo}`
-                      : opKindLabel(tx.op_kind);
+                    const kindLabel = opKindLabel(tx.op_kind);
+                    const memoText = String(tx.onchain_memo || '').trim();
+                    const titleText = !memoText
+                      ? kindLabel
+                      : memoText === kindLabel || memoText.startsWith(`${kindLabel}:`)
+                      ? memoText
+                      : `${kindLabel}: ${memoText}`;
                     const amountDisplay =
                       tx.op_kind === 'rate_update'
                         ? `1 ★ = ${formatAmount(tx.amount_raw, tx.denom)}`
@@ -1566,6 +1647,178 @@
     `;
   }
 
+  function renderTasks() {
+    const d = state.dashboard;
+    const u = d.user;
+    const isParent = u.role === 'admin' || u.role === 'parent';
+    const kids = (d.members || []).filter((m) => m.role === 'child');
+    const allTasks = d.tasks || [];
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const visibleForRole = (t) => {
+      if (isParent) return true;
+      return !t.assignee || t.assignee === u.wallet_addr;
+    };
+
+    const baseTasks = allTasks.filter(visibleForRole);
+    const countAll = baseTasks.length;
+    const countReview = baseTasks.filter((t) => t.status === 'submitted').length;
+    const countAvailable = baseTasks.filter((t) => t.status === 'open').length;
+    const countMine = baseTasks.filter((t) =>
+      u.role === 'child'
+        ? t.assignee === u.wallet_addr && (t.status === 'in_progress' || t.status === 'submitted')
+        : t.status === 'open' || t.status === 'in_progress'
+    ).length;
+    const countDone = baseTasks.filter((t) => t.status === 'approved' || t.status === 'cancelled' || (t.completed_count || 0) > 0).length;
+
+    let filtered = baseTasks.slice();
+    if (state.taskFilter === 'review') {
+      filtered = filtered.filter((t) => t.status === 'submitted');
+    } else if (state.taskFilter === 'available') {
+      filtered = filtered.filter((t) => t.status === 'open');
+    } else if (state.taskFilter === 'mine') {
+      filtered = filtered.filter((t) =>
+        u.role === 'child'
+          ? t.assignee === u.wallet_addr && (t.status === 'in_progress' || t.status === 'submitted')
+          : t.status === 'open' || t.status === 'in_progress'
+      );
+    } else if (state.taskFilter === 'done') {
+      filtered = filtered.filter((t) => t.status === 'approved' || t.status === 'cancelled' || (t.completed_count || 0) > 0);
+    }
+
+    if (isParent && state.taskChildFilter) {
+      if (state.taskChildFilter === '__any__') {
+        filtered = filtered.filter((t) => !t.assignee && !t.fixed_assignee);
+      } else {
+        const kid = kids.find((k) => k.id === state.taskChildFilter);
+        if (kid) {
+          filtered = filtered.filter((t) => t.assignee === kid.wallet_addr || t.fixed_assignee === kid.wallet_addr);
+        }
+      }
+    }
+
+    // Sort: submitted first, then in_progress, open, approved, cancelled; newest id first within group
+    const statusOrder = { submitted: 0, in_progress: 1, open: 2, approved: 3, cancelled: 4 };
+    filtered.sort((a, b) => (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9) || b.task_id - a.task_id);
+
+    const statusCls = (s) => (s === 'approved' ? 'done' : s === 'submitted' ? 'pending' : 'available');
+
+    return `
+      <div data-testid="tasks-screen">
+        <div class="tasks-header-bar">
+          <div class="tasks-filter-tabs" data-testid="tasks-filter-tabs">
+            <button type="button" class="tasks-filter-btn ${state.taskFilter === 'all' ? 'active' : ''}" data-action="task-filter" data-filter="all" data-testid="tasks-filter-all">
+              <span>Все</span><span class="tasks-filter-count num">${countAll}</span>
+            </button>
+            <button type="button" class="tasks-filter-btn ${state.taskFilter === 'review' ? 'active' : ''}" data-action="task-filter" data-filter="review" data-testid="tasks-filter-review">
+              <span>На проверке</span><span class="tasks-filter-count num">${countReview}</span>
+            </button>
+            <button type="button" class="tasks-filter-btn ${state.taskFilter === 'available' ? 'active' : ''}" data-action="task-filter" data-filter="available" data-testid="tasks-filter-available">
+              <span>Доступные</span><span class="tasks-filter-count num">${countAvailable}</span>
+            </button>
+            <button type="button" class="tasks-filter-btn ${state.taskFilter === 'mine' ? 'active' : ''}" data-action="task-filter" data-filter="mine" data-testid="tasks-filter-mine">
+              <span>${u.role === 'child' ? 'Мои' : 'В работе'}</span><span class="tasks-filter-count num">${countMine}</span>
+            </button>
+            <button type="button" class="tasks-filter-btn ${state.taskFilter === 'done' ? 'active' : ''}" data-action="task-filter" data-filter="done" data-testid="tasks-filter-done">
+              <span>Выполненные</span><span class="tasks-filter-count num">${countDone}</span>
+            </button>
+          </div>
+
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            ${
+              isParent
+                ? `<select class="filter-control" id="tasks-child-filter" data-testid="tasks-child-filter">
+                     <option value="">Все дети</option>
+                     <option value="__any__" ${state.taskChildFilter === '__any__' ? 'selected' : ''}>Любому ребёнку</option>
+                     ${kids.map((k) => `<option value="${esc(k.id)}" ${state.taskChildFilter === k.id ? 'selected' : ''}>${esc(k.display_name)}</option>`).join('')}
+                   </select>
+                   <button type="button" class="btn btn-amber" data-action="open-create-task" data-testid="btn-open-create-task">+ Создать задание</button>`
+                : ''
+            }
+          </div>
+        </div>
+
+        ${
+          filtered.length
+            ? `<div class="tasks-grid">
+                ${filtered
+                  .map((t) => {
+                    const id = t.task_id;
+                    const denom = taskRewardDenom(t);
+                    const amount = taskRewardAmount(t);
+                    const assigneeMember = t.assignee ? findMemberByAddr(t.assignee) : null;
+                    const assigneeName = assigneeMember ? assigneeMember.display_name : t.assignee ? shortAddr(t.assignee) : 'Любому ребёнку';
+                    const isActive = t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted';
+                    const isOverdue = Boolean(t.due_ts && isActive && Number(t.due_ts) < nowSec);
+                    const recText = recurrenceLabel(t.recurrence);
+                    const completedBadge = (t.completed_count || 0) > 0 ? ` • выполнено ${t.completed_count}×` : '';
+
+                    let actions = '';
+                    if (u.role === 'child') {
+                      if (t.status === 'open' && !t.assignee) {
+                        actions += `<button type="button" class="btn btn-emerald btn-sm" data-action="task-claim" data-id="${id}" data-testid="task-claim-btn-${id}">Взять задание</button>`;
+                      }
+                      if ((t.status === 'in_progress' && t.assignee === u.wallet_addr) || (t.status === 'open' && t.assignee === u.wallet_addr)) {
+                        actions += `<button type="button" class="btn btn-primary btn-sm" data-action="open-submit-task" data-id="${id}" data-testid="task-open-submit-btn-${id}">Выполнено</button>`;
+                      }
+                    } else if (isParent) {
+                      if (t.status === 'submitted') {
+                        actions += `<button type="button" class="btn btn-emerald btn-sm" data-action="task-approve" data-id="${id}" data-round="${t.round || 1}" data-testid="task-approve-btn-${id}">Принять и начислить</button>`;
+                        actions += `<button type="button" class="btn btn-rose btn-sm" data-action="open-reject-task" data-id="${id}" data-testid="task-open-reject-btn-${id}">Вернуть на доработку</button>`;
+                      }
+                      if (isActive) {
+                        actions += `<button type="button" class="btn btn-outline btn-sm" data-action="task-cancel" data-id="${id}" data-testid="task-cancel-btn-${id}">Отменить</button>`;
+                      }
+                    }
+
+                    return `
+                      <div class="task-card status-${esc(t.status)}" data-testid="task-card-${id}">
+                        <div class="task-card-top">
+                          <div style="min-width:0;">
+                            <div class="task-card-title">${esc(t.title)}</div>
+                            ${t.description ? `<div class="task-card-desc">${esc(t.description)}</div>` : ''}
+                          </div>
+                          <span class="task-reward-pill denom-${esc(denom)} num" data-testid="task-reward-${id}">+${formatDenomAmount(amount, denom)}</span>
+                        </div>
+
+                        <div class="task-meta-row">
+                          <span class="status-pill ${statusCls(t.status)}" data-testid="task-status-${id}">${taskStatusLabel(t.status)}</span>
+                          <span class="task-meta-chip" data-testid="task-assignee-${id}">${esc(assigneeName)}</span>
+                          <span class="task-meta-chip" data-testid="task-recurrence-${id}">${esc(recText)}${esc(completedBadge)}</span>
+                          ${t.due_ts ? `<span class="task-meta-chip num" data-testid="task-due-${id}">Срок: ${formatDateTime(t.due_ts)}</span>` : ''}
+                          ${isOverdue ? `<span class="task-overdue-badge" data-testid="task-overdue-badge-${id}">Просрочено</span>` : ''}
+                        </div>
+
+                        ${
+                          t.submission_note
+                            ? `<div class="task-note-box" data-testid="task-submission-note-${id}">
+                                 <strong>Комментарий ребёнка:</strong> ${esc(t.submission_note)}
+                               </div>`
+                            : ''
+                        }
+
+                        ${
+                          t.reject_reason
+                            ? `<div class="task-reject-box" data-testid="task-reject-reason-${id}">
+                                 <strong>Возвращено на доработку:</strong> ${esc(t.reject_reason)}
+                               </div>`
+                            : ''
+                        }
+
+                        ${actions ? `<div class="task-actions">${actions}</div>` : ''}
+                      </div>`;
+                  })
+                  .join('')}
+              </div>`
+            : `<div class="card" style="text-align:center;padding:28px;color:var(--text-muted);">
+                 <div style="font-weight:600;margin-bottom:6px;">Заданий в этом разделе пока нет</div>
+                 <div style="font-size:13px;">${isParent ? 'Создайте первое задание с наградой в бонусах ★ или валюте RUB / USD / EUR.' : 'Новые задания появятся здесь, когда родители их добавят.'}</div>
+               </div>`
+        }
+      </div>
+    `;
+  }
+
   function renderKids() {
     const d = state.dashboard;
     const u = d.user;
@@ -1581,7 +1834,6 @@
     const rateDen = Number(convEntry.bonus_den || 1) || 1;
     const previewOut = rateNum > 0 ? Math.floor(10 / rateDen) * rateNum : 0;
 
-    const statusLabel = (s) => ({ open: 'Доступно', in_progress: 'В работе', submitted: 'На проверке', approved: 'Выполнено', cancelled: 'Отменено' }[s] || s);
     const statusCls = (s) => (s === 'approved' ? 'done' : s === 'submitted' ? 'pending' : 'available');
 
     return `
@@ -1606,7 +1858,10 @@
             ${activeKid && activeKid.balances ? ['uusd', 'ueur'].filter((k) => activeKid.balances[k] > 0).map((k) => ` • <strong class="num" data-testid="kid-${esc(k)}-balance">${formatAmount(activeKid.balances[k], k)}</strong>`).join('') : ''}
           </div>
         </div>
-        ${isParent ? `<button type="button" class="btn btn-amber" data-action="open-create-task">+ Создать задание</button>` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline" style="background:rgba(255,255,255,0.16);color:#fff;border-color:rgba(255,255,255,0.35);" data-action="go-screen" data-screen="tasks">Вкладка «Задания» →</button>
+          ${isParent ? `<button type="button" class="btn btn-amber" data-action="open-create-task">+ Создать задание</button>` : ''}
+        </div>
       </div>
 
       ${
@@ -1676,20 +1931,26 @@
 
       <div class="two-col-grid">
         <div class="card">
-          <div class="card-header"><div class="card-title">Задания детям</div></div>
+          <div class="card-header">
+            <div class="card-title">Сводка заданий</div>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="tasks">Все задания →</button>
+          </div>
           <div class="chore-list">
             ${
               tasks.length
                 ? tasks
+                    .slice(0, 5)
                     .map((t) => {
+                      const denom = taskRewardDenom(t);
+                      const amt = taskRewardAmount(t);
                       let actions = '';
                       if (u.role === 'child') {
                         if (t.status === 'open') actions = `<button type="button" class="btn btn-emerald btn-sm" data-action="task-claim" data-id="${t.task_id}">Взять</button>`;
-                        else if (t.status === 'in_progress') actions = `<button type="button" class="btn btn-primary btn-sm" data-action="task-submit" data-id="${t.task_id}">Сдать на проверку</button>`;
+                        else if (t.status === 'in_progress' && t.assignee === u.wallet_addr) actions = `<button type="button" class="btn btn-primary btn-sm" data-action="open-submit-task" data-id="${t.task_id}">Выполнено</button>`;
                       } else if (isParent && t.status === 'submitted') {
                         actions = `
-                          <button type="button" class="btn btn-emerald btn-sm" data-action="task-approve" data-id="${t.task_id}" data-testid="approve-chore-${t.task_id}">Принять</button>
-                          <button type="button" class="btn btn-outline btn-sm" data-action="task-reject" data-id="${t.task_id}">На доработку</button>
+                          <button type="button" class="btn btn-emerald btn-sm" data-action="task-approve" data-id="${t.task_id}" data-round="${t.round || 1}" data-testid="approve-chore-${t.task_id}">Принять</button>
+                          <button type="button" class="btn btn-outline btn-sm" data-action="open-reject-task" data-id="${t.task_id}">На доработку</button>
                         `;
                       }
                       return `
@@ -1697,10 +1958,10 @@
                           <div>
                             <div style="font-weight:600;">${esc(t.title)}</div>
                             <div style="font-size:12px;color:var(--text-muted);">${esc(t.description || 'Без описания')}</div>
-                            <span class="status-pill ${statusCls(t.status)}" style="margin-top:6px;display:inline-block;">${statusLabel(t.status)}</span>
+                            <span class="status-pill ${statusCls(t.status)}" style="margin-top:6px;display:inline-block;">${taskStatusLabel(t.status)}</span>
                           </div>
                           <div style="text-align:right;display:flex;flex-direction:column;gap:6px;align-items:flex-end;">
-                            <span class="chore-reward num">+${formatUbonus(t.reward_ubonus)}</span>
+                            <span class="chore-reward num">+${formatDenomAmount(amt, denom)}</span>
                             <div style="display:flex;gap:6px;">${actions}</div>
                           </div>
                         </div>`;
@@ -1882,6 +2143,10 @@
           await api('/api/v1/auth/logout', { method: 'POST' });
           state.dashboard = null;
           state.authError = '';
+          state.taskFilter = 'all';
+          state.taskChildFilter = '';
+          state.txFilterKind = 'all';
+          state.txSearch = '';
           await loadAuthAndRoute();
         } else if (action === 'copy-active-address') {
           if (state.dashboard?.user?.wallet_addr) await copyText(state.dashboard.user.wallet_addr);
@@ -1960,29 +2225,34 @@
         } else if (action === 'select-kid') {
           state.selectedKidId = btn.dataset.kidId;
           renderScreen();
+        } else if (action === 'task-filter') {
+          state.taskFilter = btn.dataset.filter || 'all';
+          renderScreen();
         } else if (action === 'open-create-task') {
           openCreateTaskModal();
+        } else if (action === 'open-submit-task') {
+          openSubmitTaskModal(btn.dataset.id);
+        } else if (action === 'open-reject-task') {
+          openRejectTaskModal(btn.dataset.id);
         } else if (action === 'task-claim') {
           await api(`/api/v1/tasks/${btn.dataset.id}/claim`, { method: 'POST' });
           showToast('Задание взято в работу');
           await refreshDashboard();
           renderChrome();
           renderScreen();
-        } else if (action === 'task-submit') {
-          await api(`/api/v1/tasks/${btn.dataset.id}/submit`, { method: 'POST', body: { note: 'Готово!' } });
-          showToast('Задание отправлено на проверку');
-          await refreshDashboard();
-          renderChrome();
-          renderScreen();
         } else if (action === 'task-approve') {
-          await api(`/api/v1/tasks/${btn.dataset.id}/approve`, { method: 'POST' });
-          showToast('Задание принято, бонусы начислены!');
+          const roundNum = Number(btn.dataset.round || 0);
+          await api(`/api/v1/tasks/${btn.dataset.id}/approve`, {
+            method: 'POST',
+            body: roundNum > 0 ? { expected_round: roundNum } : {},
+          });
+          showToast('Задание принято, награда начислена!');
           await refreshDashboard();
           renderChrome();
           renderScreen();
-        } else if (action === 'task-reject') {
-          await api(`/api/v1/tasks/${btn.dataset.id}/reject`, { method: 'POST', body: { reason: 'Нужно доработать' } });
-          showToast('Задание возвращено на доработку');
+        } else if (action === 'task-cancel') {
+          await api(`/api/v1/tasks/${btn.dataset.id}/cancel`, { method: 'POST' });
+          showToast('Задание отменено');
           await refreshDashboard();
           renderChrome();
           renderScreen();
@@ -2021,6 +2291,15 @@
       } else if (el.id === 'convert-denom-select' || el.id === 'rate-denom-select') {
         state.convertDenom = el.value;
         renderScreen();
+      } else if (el.id === 'tasks-child-filter') {
+        state.taskChildFilter = el.value;
+        renderScreen();
+      } else if (el.id === 'task-reward-denom-select') {
+        const lbl = document.getElementById('task-reward-amount-label');
+        const inp = document.getElementById('task-reward-amount-input');
+        const meta = DENOM_META[el.value] || DENOM_META.ubonus;
+        if (lbl) lbl.textContent = el.value === 'ubonus' ? 'Размер награды (целое число ★)' : `Размер награды (${meta.code} ${meta.symbol})`;
+        if (inp) inp.placeholder = el.value === 'ubonus' ? '50' : '5.00';
       } else if (el.dataset.action === 'save-cat') {
         await saveAnnotation(
           el.dataset.txHash,
@@ -2291,13 +2570,27 @@
           await refreshDashboard();
           renderScreen();
         } else if (form.id === 'form-create-task') {
+          const denom = fd.get('reward_denom') || 'ubonus';
+          const amt = parseAmountToBase(fd.get('reward_amount'), denom);
+          if (!amt || amt <= 0) {
+            throw new Error(denom === 'ubonus' ? 'Укажите целое положительное число бонусов' : 'Укажите корректную сумму награды (до 2 знаков после запятой)');
+          }
+          let dueTs = null;
+          const dueRaw = String(fd.get('due_at') || '').trim();
+          if (dueRaw) {
+            const ms = Date.parse(dueRaw);
+            if (!Number.isNaN(ms)) dueTs = Math.floor(ms / 1000);
+          }
           await api('/api/v1/tasks', {
             method: 'POST',
             body: {
-              title: fd.get('title'),
-              description: fd.get('description') || '',
-              reward_ubonus: parseInt(fd.get('reward_ubonus'), 10),
+              title: String(fd.get('title') || '').trim(),
+              description: String(fd.get('description') || '').trim(),
+              reward_denom: denom,
+              reward_amount: amt,
               assignee_id: fd.get('assignee_id') || '',
+              recurrence: fd.get('recurrence') || 'one_time',
+              due_ts: dueTs,
             },
           });
           closeModal();
@@ -2338,6 +2631,31 @@
           });
           state.convertDenom = denom;
           showToast(`Курс обновлён: 1 ★ = ${formatAmount(num, denom)}`);
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-submit-task') {
+          const taskId = fd.get('task_id');
+          const note = String(fd.get('note') || '').trim();
+          await api(`/api/v1/tasks/${taskId}/submit`, {
+            method: 'POST',
+            body: { note },
+          });
+          closeModal();
+          showToast('Задание отправлено на проверку');
+          await refreshDashboard();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-reject-task') {
+          const taskId = fd.get('task_id');
+          const reason = String(fd.get('reason') || '').trim();
+          if (!reason) throw new Error('Укажите комментарий для возврата на доработку');
+          await api(`/api/v1/tasks/${taskId}/reject`, {
+            method: 'POST',
+            body: { reason },
+          });
+          closeModal();
+          showToast('Задание возвращено на доработку');
           await refreshDashboard();
           renderChrome();
           renderScreen();
@@ -2784,32 +3102,102 @@
   function openCreateTaskModal() {
     const kids = (state.dashboard?.members || []).filter((m) => m.role === 'child');
     openModal(`
-      <h3 style="margin-top:0;">Новое детское задание</h3>
-      <form id="form-create-task">
-        <div class="form-field">
-          <label>Название задания</label>
-          <input class="form-input" name="title" placeholder="Убрать в комнате" required />
-        </div>
-        <div class="form-field">
-          <label>Описание</label>
-          <input class="form-input" name="description" placeholder="Сложить игрушки и пропылесосить" />
-        </div>
-        <div class="form-field">
-          <label>Награда (★ ubonus)</label>
-          <input class="form-input num" type="number" min="1" name="reward_ubonus" value="20" required />
-        </div>
-        <div class="form-field">
-          <label>Исполнитель</label>
-          <select class="form-input" name="assignee_id">
-            <option value="">Открытое (для любого ребёнка)</option>
-            ${kids.map((k) => `<option value="${esc(k.id)}">${esc(k.display_name)}</option>`).join('')}
-          </select>
-        </div>
-        <div style="display:flex;gap:8px;justify-content:flex-end;">
-          <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
-          <button type="submit" class="btn btn-amber">Создать задание</button>
-        </div>
-      </form>
+      <div data-testid="create-task-modal">
+        <h3 style="margin-top:0;">Новое задание</h3>
+        <form id="form-create-task">
+          <div class="form-field">
+            <label>Название задания</label>
+            <input class="form-input" name="title" placeholder="Убрать в комнате" data-testid="task-title-input" required />
+          </div>
+          <div class="form-field">
+            <label>Описание</label>
+            <textarea class="form-input" name="description" rows="2" placeholder="Сложить игрушки и пропылесосить" data-testid="task-desc-input"></textarea>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label>Валюта награды</label>
+              <select class="form-input" name="reward_denom" id="task-reward-denom-select" data-testid="task-reward-denom-select">
+                <option value="ubonus">Бонусы (BONUS ★)</option>
+                <option value="urub">Рубли (RUB ₽)</option>
+                <option value="uusd">Доллары (USD $)</option>
+                <option value="ueur">Евро (EUR €)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label id="task-reward-amount-label">Размер награды (целое число ★)</label>
+              <input class="form-input num" name="reward_amount" id="task-reward-amount-input" value="25" placeholder="25" data-testid="task-reward-amount-input" required />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label>Исполнитель</label>
+              <select class="form-input" name="assignee_id" data-testid="task-assignee-select">
+                <option value="">Любому ребёнку</option>
+                ${kids.map((k) => `<option value="${esc(k.id)}">${esc(k.display_name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Повторяемость</label>
+              <select class="form-input" name="recurrence" data-testid="task-recurrence-select">
+                <option value="one_time">Разовое</option>
+                <option value="daily">Ежедневно</option>
+                <option value="weekly">Еженедельно</option>
+                <option value="repeatable">Повторяемое (многоразовое)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-field">
+            <label>Срок выполнения (необязательно)</label>
+            <input class="form-input" type="datetime-local" name="due_at" data-testid="task-due-input" />
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+            <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+            <button type="submit" class="btn btn-amber" data-testid="task-create-submit">Создать задание</button>
+          </div>
+        </form>
+      </div>
+    `);
+  }
+
+  function openSubmitTaskModal(taskId) {
+    const task = (state.dashboard?.tasks || []).find((t) => String(t.task_id) === String(taskId));
+    openModal(`
+      <div data-testid="submit-task-modal">
+        <h3 style="margin-top:0;">Отметить выполнение</h3>
+        ${task ? `<p style="margin:0 0 12px;font-size:13px;color:var(--text-muted);">Задание: <strong>${esc(task.title)}</strong></p>` : ''}
+        <form id="form-submit-task">
+          <input type="hidden" name="task_id" value="${esc(taskId)}" />
+          <div class="form-field">
+            <label>Комментарий для родителя</label>
+            <textarea class="form-input" name="note" rows="3" placeholder="Расскажите, что сделано" data-testid="task-submit-note-input"></textarea>
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+            <button type="submit" class="btn btn-primary" data-testid="task-submit-confirm-btn">Отправить на проверку</button>
+          </div>
+        </form>
+      </div>
+    `);
+  }
+
+  function openRejectTaskModal(taskId) {
+    const task = (state.dashboard?.tasks || []).find((t) => String(t.task_id) === String(taskId));
+    openModal(`
+      <div data-testid="reject-task-modal">
+        <h3 style="margin-top:0;">Вернуть на доработку</h3>
+        ${task ? `<p style="margin:0 0 12px;font-size:13px;color:var(--text-muted);">Задание: <strong>${esc(task.title)}</strong></p>` : ''}
+        <form id="form-reject-task">
+          <input type="hidden" name="task_id" value="${esc(taskId)}" />
+          <div class="form-field">
+            <label>Что нужно доделать (обязательно)</label>
+            <textarea class="form-input" name="reason" rows="3" placeholder="Например: убери игрушки со стола" data-testid="task-reject-reason-input" required></textarea>
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+            <button type="submit" class="btn btn-rose" data-testid="task-reject-confirm-btn">Вернуть на доработку</button>
+          </div>
+        </form>
+      </div>
     `);
   }
 

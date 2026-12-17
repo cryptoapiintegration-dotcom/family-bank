@@ -45,17 +45,34 @@ pub enum TaskStatus {
 }
 
 #[cw_serde]
+#[derive(Copy, Default)]
+pub enum TaskRecurrence {
+    #[default]
+    OneTime,
+    Daily,
+    Weekly,
+    Repeatable,
+}
+
+#[cw_serde]
 pub struct Task {
     pub task_id: u64,
     pub title: String,
     pub description: String,
+    pub reward_denom: String,
+    pub reward_amount: Uint128,
     pub reward_ubonus: Uint128,
+    pub recurrence: TaskRecurrence,
     pub creator: Addr,
+    pub fixed_assignee: Option<Addr>,
     pub assignee: Option<Addr>,
     pub status: TaskStatus,
     pub due_ts: Option<u64>,
     pub submission_note: Option<String>,
     pub reject_reason: Option<String>,
+    pub completed_count: u64,
+    pub round: u64,
+    pub last_approved_ts: Option<u64>,
     pub created_ts: u64,
     pub updated_ts: u64,
 }

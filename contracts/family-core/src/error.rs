@@ -42,6 +42,25 @@ pub enum ContractError {
     #[error("Invalid task state transition for task {task_id}")]
     InvalidTaskState { task_id: u64 },
 
+    #[error("Invalid reward denom: {denom}")]
+    InvalidRewardDenom { denom: String },
+
+    #[error("Unexpected funds attached")]
+    UnexpectedFunds {},
+
+    #[error("Invalid reward amount: expected {expected}, actual {actual}")]
+    InvalidRewardAmount { expected: Uint128, actual: Uint128 },
+
+    #[error("Invalid task round for task {task_id}: expected {expected}, actual {actual}")]
+    InvalidTaskRound {
+        task_id: u64,
+        expected: u64,
+        actual: u64,
+    },
+
+    #[error("Task assignee {address} must have role Child")]
+    InvalidAssigneeRole { address: String },
+
     #[error("Vault {vault_id} not found")]
     VaultNotFound { vault_id: u64 },
 

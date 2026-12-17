@@ -324,30 +324,38 @@ erDiagram
 
 ## 4. Детский контур и мотивация
 
-Детский контур связывает повседневные задачи и обучение ребёнка с прозрачной финансовой моделью: **задание → проверка родителем → начисление бонусов (`ubonus`) → конвертация в деньги (`urub`) → детская копилка с календарными процентами**.
+Детский контур связывает повседневные задачи и обучение ребёнка с прозрачной финансовой моделью: **задание → выполнение с комментарием → проверка родителем → начисление награды (бонусы `ubonus` либо валюта `urub` / `uusd` / `ueur`) с подписанной записью в ленте транзакций → конвертация `ubonus → urub` → детская копилка с календарными процентами**.
 
-### 4.1. Конечный автомат задания (`Task`)
+### 4.1. Конечный автомат задания (`Task`), мультивалютные награды и повторяемость
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Open: CreateTask (Parent)
-    Open --> InProgress: ClaimTask (Child) / назначено при создании
+    [*] --> Open: CreateTask (Parent, assignee=None)
+    [*] --> InProgress: CreateTask (Parent, fixed_assignee=Child)
+    Open --> InProgress: ClaimTask (Child)
     Open --> Cancelled: CancelTask (Parent)
-    InProgress --> Submitted: SubmitTask (Child)
+    InProgress --> Submitted: SubmitTask (Child, note)
     InProgress --> Cancelled: CancelTask (Parent)
-    Submitted --> Approved: ApproveTask (Parent) -> выплата ubonus
-    Submitted --> InProgress: RejectTask (Parent, на доработку)
+    Submitted --> Approved: ApproveTask (Parent, OneTime) -> выплата ubonus / urub / uusd / ueur
+    Submitted --> Open: ApproveTask (Parent, Daily/Weekly/Repeatable, open) -> выплата и переоткрытие
+    Submitted --> InProgress: ApproveTask (Parent, Daily/Weekly/Repeatable, fixed_assignee) -> выплата и переоткрытие
+    Submitted --> InProgress: RejectTask (Parent, reason != "")
     Submitted --> Cancelled: CancelTask (Parent)
     Approved --> [*]
     Cancelled --> [*]
 ```
 
-#### Правила переходов и защита от гонок
+#### Правила переходов, награды и защита от гонок
 
-- **Создание (`CreateTask`, только `Parent`):** фиксирует `task_id`, `title`, `description`, `reward_ubonus > 0`, `assignee: Option<Addr>` (конкретный ребёнок или открытое задание для любого ребёнка семьи) и опциональный срок `due_ts`.
-- **Взятие и сдача (`ClaimTask`, `SubmitTask`, только `Child`):** если `assignee` уже задан, сдавать может только этот ребёнок; для открытого задания первый вызвавший `ClaimTask` закрепляет `assignee = info.sender` (второй параллельный запрос в том же блоке получит `ErrTaskAlreadyClaimed`).
-- **Приёмка и начисление (`ApproveTask`, только `Parent`):**
-  - Допустима строго из статуса `Submitted`. Если два родителя одновременно нажмут «Принять» с разных телефонов, первая транзакция переведёт задание в финальный статус `Approved` и выплатит `reward_ubonus` из `bonus_emission_pool_ubonus` на адрес ребёнка `firma1...`, а вторая транзакция детерминированно завершится отказом `ErrInvalidTaskState` — **двойное начисление бонусов исключено**.
+- **Создание (`CreateTask`, только `Parent`):** фиксирует `task_id`, `title`, `description`, валюту и размер награды (`reward_denom ∈ {"ubonus", "urub", "uusd", "ueur"}`, `reward_amount > 0`, технический `ufct` запрещён; для обратной совместимости сохраняется `reward_ubonus`), режим повторяемости (`recurrence ∈ {"one_time", "daily", "weekly", "repeatable"}`), исходного исполнителя `fixed_assignee: Option<Addr>` (конкретный ребёнок с ролью `Child` либо открытое задание «Любому ребёнку»), опциональный срок `due_ts`, счётчики `round = 1` и `completed_count = 0`.
+- **Взятие и сдача (`ClaimTask`, `SubmitTask`, только `Child`):** если `assignee` уже задан, сдавать может только этот ребёнок; для открытого задания первый вызвавший `ClaimTask` закрепляет `assignee = info.sender` (второй параллельный запрос в том же блоке получит `TaskAlreadyClaimed`). При `SubmitTask` ребёнок передаёт комментарий `submission_note`. Просрочка `due_ts` отображается в UI, но не блокирует сдачу и приёмку на уровне контракта.
+- **Возврат на доработку (`RejectTask`, только `Parent`):** требует непустой комментарий `reason` (`EmptyReason` при пустой строке), переводит задание `Submitted → InProgress` за тем же ребёнком, сохраняет `reject_reason` и эмитит его в событии `wasm-task_rejected`.
+- **Приёмка и начисление (`ApproveTask { task_id, expected_round }`, только `Parent`):**
+  - Допустима строго из статуса `Submitted`; при переданном `expected_round` проверяется `expected_round == task.round` (`InvalidTaskRound` при несовпадении), что гарантирует защиту от двойной оплаты при одновременном клике двух родителей, включая повторяемые задания.
+  - **Бонусная награда (`ubonus`):** `info.funds` обязан быть пустым (`UnexpectedFunds` при случайной отправке монет); `reward_amount` списывается из `config.bonus_emission_pool_ubonus` (при нехватке `family-api` автоматически пополняет недостающий объём от `Treasury` через `MsgMint` + `FundBonusPool`) и отправляется ребёнку через `BankMsg::Send`.
+  - **Валютная награда (`urub`, `uusd`, `ueur`):** подтверждающий родитель прикладывает точную сумму `reward_amount` в `info.funds` со своего кошелька `firma1...`, а контракт в той же транзакции пересылает её на адрес ребёнка `BankMsg::Send` (дельта баланса контракта равна `0`, сохраняется инвариант сегрегации резервов и разделение ролей `admin` / `parent`).
+  - **Повторяемость:** после выплаты увеличиваются `completed_count` и `round`, фиксируется `last_approved_ts`. Для `OneTime` задание переходит в финальный статус `Approved`. Для `Daily`, `Weekly`, `Repeatable` очищаются `submission_note` и `reject_reason`, задание переоткрывается (`InProgress` для `fixed_assignee`, иначе `Open` без `assignee`), а заданный `due_ts` сдвигается вперёд шагами `+86_400` сек (`Daily`) или `+604_800` сек (`Weekly`) за `env.block.time`.
+  - **Подпись транзакции в ленте операций:** `family-api` передаёт `tx.body.memo = "Награда за задание: " + task.title`, а событие `wasm-task_approved` дополнительно содержит атрибуты `title`, `approver`, `assignee`, `reward_denom`, `reward_amount` и `round`. Индексатор записывает операцию в `tx_ledger` с `op_kind = "task_reward"` и подписью названия задания, при этом `BuildReport` исключает `task_reward` из внешних трат семьи.
 
 ### 4.2. Сквозной сценарий: от задания до копилки с процентами
 
@@ -358,17 +366,17 @@ sequenceDiagram
     actor Child as Ребёнок
     participant API as family-api + SQLite
     participant Wasm as family-core (x/wasm)
-    participant Bank as x/bank (ubonus / urub)
+    participant Bank as x/bank (ubonus / urub / uusd / ueur)
 
-    Parent->>Wasm: CreateTask(title="Прочитать книгу", reward=50 ubonus, assignee=Child)
+    Parent->>Wasm: CreateTask(title="Прочитать книгу", reward=50 ubonus, recurrence=one_time, assignee=Child)
     Wasm-->>API: Событие wasm-task_created (task_id=42)
 
     Child->>Wasm: SubmitTask(task_id=42, note="Прочитал все главы")
     Wasm-->>API: Событие wasm-task_submitted (task_id=42)
 
-    Parent->>Wasm: ApproveTask(task_id=42)
-    Wasm->>Bank: BankMsg::Send(from=family-core, to=Child, 50 ubonus)
-    Wasm-->>API: Событие wasm-task_approved (task_id=42, reward=50 ubonus)
+    Parent->>Wasm: ApproveTask(task_id=42, expected_round=1) [memo="Награда за задание: Прочитать книгу"]
+    Wasm->>Bank: BankMsg::Send(from=family-core / Parent, to=Child, 50 ubonus / currency)
+    Wasm-->>API: Событие wasm-task_approved (task_id=42, title, approver, reward_denom, reward_amount)
 
     Child->>Wasm: ConvertBonus(auto_deposit_vault_id=Some(7)) + funds=[50 ubonus]
     Note over Wasm: Курс 1 ubonus = 1000 urub (10.00 ₽) => M = 50 000 urub (500.00 ₽)
