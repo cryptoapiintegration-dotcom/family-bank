@@ -1513,9 +1513,55 @@
     savings: { id: 'savings', name: 'Копилка и проценты', color: '#0d9488' },
     transfer: { id: 'transfer', name: 'Семейный перевод', color: '#4f46e5' },
     bonus: { id: 'bonus', name: 'Конвертация бонусов', color: '#d97706' },
+    task_reward: { id: 'task_reward', name: 'Награда за задание', color: '#059669' },
     income: { id: 'income', name: 'Доходы и поступления', color: '#16a34a' },
     mint: { id: 'mint', name: 'Эмиссия Центробанка', color: '#b45309' }
   };
+
+  const REWARD_DENOMS = {
+    ubonus: { denom: 'ubonus', code: 'BONUS', symbol: '★', decimals: 0, label: 'Бонусы ★ (BONUS)' },
+    urub: { denom: 'urub', code: 'RUB', symbol: '₽', decimals: 2, label: 'Рубли ₽ (RUB)' },
+    uusd: { denom: 'uusd', code: 'USD', symbol: '$', decimals: 2, label: 'Доллары $ (USD)' },
+    ueur: { denom: 'ueur', code: 'EUR', symbol: '€', decimals: 2, label: 'Евро € (EUR)' }
+  };
+
+  const RECURRENCE_META = {
+    one_time: { id: 'one_time', label: 'Разовое', fullLabel: 'Разовое задание' },
+    daily: { id: 'daily', label: 'Ежедневное', fullLabel: 'Ежедневное (+1 день)' },
+    weekly: { id: 'weekly', label: 'Еженедельное', fullLabel: 'Еженедельное (+7 дней)' },
+    repeatable: { id: 'repeatable', label: 'Многоразовое', fullLabel: 'Многоразовое (по мере выполнения)' }
+  };
+
+  const TASK_TEMPLATES = [
+    {
+      title: 'Помыть посуду',
+      desc: 'Помыть посуду после семейного ужина, загрузить ПММ и протереть стол',
+      denom: 'urub',
+      amount: '150',
+      recurrence: 'one_time'
+    },
+    {
+      title: 'Сделать уроки без напоминаний',
+      desc: 'Выполнить все домашние задания и заранее собрать школьный рюкзак на завтра',
+      denom: 'ubonus',
+      amount: '50',
+      recurrence: 'daily'
+    },
+    {
+      title: 'Навести порядок в комнате',
+      desc: 'Разобрать рабочий стол, разложить книги и игрушки по местам',
+      denom: 'uusd',
+      amount: '5.00',
+      recurrence: 'weekly'
+    },
+    {
+      title: 'Прочитать главу книги и пересказать',
+      desc: 'Спокойное вечернее чтение (минимум 20 страниц) и короткий рассказ о прочитанном',
+      denom: 'ueur',
+      amount: '3.50',
+      recurrence: 'repeatable'
+    }
+  ];
 
   const EXPENSE_CATEGORY_IDS = [
     'groceries',
@@ -1618,6 +1664,11 @@
       kidsSelectedChildId: 'timur',
       convertBonusAmount: 100,
       convertDestination: 'wallet',
+
+      tasksParentFilter: 'all', // 'review' | 'all' | 'available' | 'done'
+      tasksChildModeFilter: 'mine', // 'mine' | 'available' | 'done'
+      tasksSelectedChildFilter: 'all', // 'all' | 'any' | <childId>
+      tasksError: null,
 
       selectedPiggyId: 'piggy-timur',
 
@@ -1785,62 +1836,132 @@
         }
       ],
 
-      chores: [
+      tasks: [
         {
-          id: 'ch-1',
-          childId: 'timur',
-          title: 'Помочь с закупкой продуктов и разобрать вторсырьё',
-          reward: 40,
-          status: 'pending',
-          note: 'Тимур отметил выполнение сегодня в 11:20'
+          id: 'task-101',
+          title: 'Сделать уроки без напоминаний и собрать рюкзак',
+          description: 'Выполнить письменные задания по математике и русскому, проверить пенал и сложить учебники на завтра.',
+          createdById: 'maria',
+          assigneeId: 'timur',
+          fixedAssigneeId: 'timur',
+          isOpenPool: false,
+          rewardDenom: 'ubonus',
+          rewardAmountRaw: 60,
+          recurrence: 'daily',
+          completedCount: 4,
+          dueIso: '2026-12-16T19:00:00Z',
+          status: 'submitted',
+          submissionNote: 'Математику и русский сделал сам, портфель на завтра уже стоит у двери!',
+          rejectReason: '',
+          lastApprovedLabel: 'Мария • вчера'
         },
         {
-          id: 'ch-2',
-          childId: 'timur',
-          title: 'Навести порядок на рабочем столе и полке с учебниками',
-          reward: 60,
-          status: 'available',
-          note: 'До воскресенья'
+          id: 'task-102',
+          title: 'Генеральная уборка в детской и разбор полок с игрушками',
+          description: 'Разложить конструкторы LEGO по контейнерам, протереть пыль на полках и освободить рабочий стол.',
+          createdById: 'alexey',
+          assigneeId: 'sofia',
+          fixedAssigneeId: 'sofia',
+          isOpenPool: false,
+          rewardDenom: 'urub',
+          rewardAmountRaw: 35000,
+          recurrence: 'one_time',
+          completedCount: 0,
+          dueIso: '2026-12-17T18:00:00Z',
+          status: 'submitted',
+          submissionNote: 'Все кубики и куклы разложила по коробкам, стол чистый, можно проверять!',
+          rejectReason: '',
+          lastApprovedLabel: ''
         },
         {
-          id: 'ch-3',
-          childId: 'timur',
+          id: 'task-103',
+          title: 'Помыть посуду после ужина и запустить посудомойку',
+          description: 'Убрать со стола, загрузить тарелки в ПММ, сполоснуть крупную посуду и протереть столешницу.',
+          createdById: 'maria',
+          assigneeId: 'timur',
+          fixedAssigneeId: null,
+          isOpenPool: true,
+          rewardDenom: 'urub',
+          rewardAmountRaw: 15000,
+          recurrence: 'repeatable',
+          completedCount: 2,
+          dueIso: '2026-12-15T20:00:00Z',
+          status: 'in_progress',
+          submissionNote: '',
+          rejectReason: 'Кастрюля на плите и противень остались немытыми — сполосни их и отправь на проверку ещё раз.',
+          lastApprovedLabel: 'Алексей • 13 дек'
+        },
+        {
+          id: 'task-104',
+          title: 'Итоговый тест по английскому языку (Unit 5) на 90%+',
+          description: 'Повторить неправильные глаголы, пройти модульный тест без подсказок и показать результат.',
+          createdById: 'alexey',
+          assigneeId: 'timur',
+          fixedAssigneeId: 'timur',
+          isOpenPool: false,
+          rewardDenom: 'uusd',
+          rewardAmountRaw: 1500,
+          recurrence: 'one_time',
+          completedCount: 0,
+          dueIso: '2026-12-20T18:00:00Z',
+          status: 'in_progress',
+          submissionNote: '',
+          rejectReason: '',
+          lastApprovedLabel: ''
+        },
+        {
+          id: 'task-105',
+          title: 'Полить домашние цветы и вынести отсортированное вторсырьё',
+          description: 'Полить растения в гостиной и на кухне, сдать пластик и картон в контейнер у дома.',
+          createdById: 'maria',
+          assigneeId: null,
+          fixedAssigneeId: null,
+          isOpenPool: true,
+          rewardDenom: 'ubonus',
+          rewardAmountRaw: 45,
+          recurrence: 'weekly',
+          completedCount: 3,
+          dueIso: '2026-12-19T18:00:00Z',
+          status: 'open',
+          submissionNote: '',
+          rejectReason: '',
+          lastApprovedLabel: 'Мария • 12 дек'
+        },
+        {
+          id: 'task-106',
+          title: 'Прочитать книгу из зимнего списка и рассказать сюжет семье',
+          description: 'Любая повесть из списка внеклассного чтения + краткий пересказ за вечерним чаем.',
+          createdById: 'alexey',
+          assigneeId: null,
+          fixedAssigneeId: null,
+          isOpenPool: true,
+          rewardDenom: 'ueur',
+          rewardAmountRaw: 1000,
+          recurrence: 'one_time',
+          completedCount: 0,
+          dueIso: null,
+          status: 'open',
+          submissionNote: '',
+          rejectReason: '',
+          lastApprovedLabel: ''
+        },
+        {
+          id: 'task-107',
           title: 'Итоговая контрольная по математике без ошибок',
-          reward: 100,
-          status: 'done',
-          note: 'Начислено Марией 14 дек'
-        },
-        {
-          id: 'ch-4',
-          childId: 'timur',
-          title: 'Неделя тренировок по плаванию без пропусков',
-          reward: 80,
-          status: 'done',
-          note: 'Начислено Алексеем 11 дек'
-        },
-        {
-          id: 'ch-5',
-          childId: 'sofia',
-          title: 'Полить домашние цветы и собрать конструкторы в коробки',
-          reward: 35,
-          status: 'pending',
-          note: 'София ждёт проверки'
-        },
-        {
-          id: 'ch-6',
-          childId: 'sofia',
-          title: 'Прочитать две главы книги вслух вечером',
-          reward: 50,
-          status: 'available',
-          note: 'Еженедельное чтение'
-        },
-        {
-          id: 'ch-7',
-          childId: 'sofia',
-          title: 'Нарисовать новогоднюю открытку для бабушки',
-          reward: 60,
-          status: 'done',
-          note: 'Начислено Марией 13 дек'
+          description: 'Решить оба варианта подготовительных задач и получить пятёрку за четвертную работу.',
+          createdById: 'maria',
+          assigneeId: 'timur',
+          fixedAssigneeId: 'timur',
+          isOpenPool: false,
+          rewardDenom: 'ubonus',
+          rewardAmountRaw: 100,
+          recurrence: 'one_time',
+          completedCount: 1,
+          dueIso: '2026-12-14T16:00:00Z',
+          status: 'approved',
+          submissionNote: 'Получил 5/5 за контрольную, фото в дневнике!',
+          rejectReason: '',
+          lastApprovedLabel: 'Мария • 14 дек'
         }
       ],
 
@@ -1923,6 +2044,21 @@
           title: 'Семейная пиццерия «Додо»',
           categoryId: 'leisure',
           comment: 'Воскресный обед после прогулки в парке'
+        },
+        {
+          id: 'tx-104b',
+          txHash: '0x5E44...A901',
+          blockHeight: 1472,
+          dateIso: '2026-12-14T16:15:00Z',
+          memberId: 'timur',
+          fromMemberId: 'maria',
+          type: 'task_reward',
+          denom: 'ubonus',
+          amountRaw: 100,
+          amount: 0,
+          title: 'Награда за задание: Итоговая контрольная по математике без ошибок',
+          categoryId: 'task_reward',
+          comment: 'Приняла Мария • +100 ★ из бонусного пула'
         },
         {
           id: 'tx-105',
@@ -2179,6 +2315,188 @@
       ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
       : { minimumFractionDigits: 0, maximumFractionDigits: 0 };
     return num.toLocaleString('ru-RU', opts) + ' ₽';
+  }
+
+  function formatDenomRaw(amountRaw, denom, withPlus) {
+    const meta = REWARD_DENOMS[denom] || REWARD_DENOMS.urub;
+    const raw = Math.round(Number(amountRaw) || 0);
+    const prefix = withPlus ? '+' : '';
+    if (meta.decimals === 0) {
+      return prefix + raw.toLocaleString('ru-RU') + ' ' + meta.symbol;
+    }
+    const val = raw / 100;
+    const showCents = denom !== 'urub' || raw % 100 !== 0;
+    const opts = showCents
+      ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+      : { minimumFractionDigits: 0, maximumFractionDigits: 0 };
+    return prefix + val.toLocaleString('ru-RU', opts) + ' ' + meta.symbol;
+  }
+
+  function getMemberRawBalance(member, denom) {
+    if (!member) return 0;
+    if (denom === 'ubonus') return Math.round(Number(member.bonuses) || 0);
+    if (denom === 'uusd') return Math.round(roundCents(getMemberCurrencyBalance(member, 'USD')) * 100);
+    if (denom === 'ueur') return Math.round(roundCents(getMemberCurrencyBalance(member, 'EUR')) * 100);
+    return Math.round(roundCents(Number(member.balance) || 0) * 100);
+  }
+
+  function adjustMemberRawBalance(member, denom, deltaRaw) {
+    if (!member) return;
+    const next = Math.max(0, getMemberRawBalance(member, denom) + Math.round(deltaRaw));
+    if (denom === 'ubonus') {
+      member.bonuses = next;
+    } else if (denom === 'uusd') {
+      if (!member.fxBalances) member.fxBalances = { USD: 0, EUR: 0 };
+      member.fxBalances.USD = roundCents(next / 100);
+    } else if (denom === 'ueur') {
+      if (!member.fxBalances) member.fxBalances = { USD: 0, EUR: 0 };
+      member.fxBalances.EUR = roundCents(next / 100);
+    } else {
+      member.balance = roundCents(next / 100);
+    }
+  }
+
+  function formatTxDisplayAmount(tx) {
+    const sign =
+      tx.type === 'income' || tx.type === 'bonus' || tx.type === 'mint' || tx.type === 'task_reward'
+        ? '+'
+        : tx.type === 'expense'
+        ? '−'
+        : '⇄ ';
+    if (tx.denom && tx.amountRaw !== undefined && tx.amountRaw !== null) {
+      return sign + formatDenomRaw(tx.amountRaw, tx.denom, false);
+    }
+    return sign + formatTxAmount(tx);
+  }
+
+  function isTaskOverdue(task) {
+    if (!task || !task.dueIso) return false;
+    if (task.status === 'approved' || task.status === 'cancelled') return false;
+    return Date.parse(task.dueIso) < getEffectiveNowMs();
+  }
+
+  function approveTaskById(taskId) {
+    if (!isAdultMode()) {
+      showToast('Подтверждать задания могут только родители');
+      return;
+    }
+    const task = state.tasks.find(function (t) { return t.id === taskId; });
+    if (!task || task.status !== 'submitted') return;
+
+    const approver = getActiveMember();
+    const recipient = task.assigneeId ? getMember(task.assigneeId) : null;
+    if (!recipient) return;
+
+    const denom = task.rewardDenom || 'ubonus';
+    const raw = Math.round(Number(task.rewardAmountRaw) || 0);
+
+    if (denom === 'ubonus') {
+      if (state.treasuryReserves.bonusEmissionPool < raw) {
+        const msg =
+          'Недостаточно бонусов в пуле смарт-контракта family-core: требуется ' +
+          formatDenomRaw(raw, 'ubonus', false) +
+          ', доступно ' +
+          state.treasuryReserves.bonusEmissionPool +
+          ' ★. Пополните пул бонусов в панели «Центробанка».';
+        state.tasksError = { taskId: task.id, message: msg };
+        render();
+        showToast('Недостаточно бонусов в пуле для выплаты');
+        return;
+      }
+      state.treasuryReserves.bonusEmissionPool -= raw;
+    } else {
+      const availRaw = getMemberRawBalance(approver, denom);
+      if (availRaw < raw) {
+        const meta = REWARD_DENOMS[denom] || REWARD_DENOMS.urub;
+        const msg =
+          'Недостаточно средств на валютном счёте ' +
+          approver.name +
+          ' (' +
+          meta.code +
+          '): для начисления нужно ' +
+          formatDenomRaw(raw, denom, false) +
+          ', доступно ' +
+          formatDenomRaw(availRaw, denom, false) +
+          '. Задание осталось на проверке — пополните баланс или примите с другого родительского аккаунта.';
+        state.tasksError = { taskId: task.id, message: msg };
+        render();
+        showToast('Недостаточно валютного баланса (' + meta.code + ')');
+        return;
+      }
+      adjustMemberRawBalance(approver, denom, -raw);
+    }
+
+    adjustMemberRawBalance(recipient, denom, raw);
+    const effIso = new Date(getEffectiveNowMs()).toISOString();
+    const rewardLabel = formatDenomRaw(raw, denom, true);
+
+    state.transactions.unshift({
+      id: 'tx-' + Date.now(),
+      txHash: makeTxHash(),
+      blockHeight: state.blockHeight,
+      dateIso: effIso,
+      memberId: recipient.id,
+      fromMemberId: approver.id,
+      type: 'task_reward',
+      denom: denom,
+      amountRaw: raw,
+      amount: denom === 'urub' ? roundCents(raw / 100) : 0,
+      title: 'Награда за задание: ' + task.title,
+      categoryId: 'task_reward',
+      comment:
+        (task.submissionNote ? 'Отчёт ' + recipient.name + ': «' + task.submissionNote + '» • ' : '') +
+        'Подтвердил(а) ' +
+        approver.name +
+        ' (' +
+        rewardLabel +
+        ')'
+    });
+
+    if (denom === 'ubonus') {
+      state.bonusLog.unshift({
+        id: 'bl-' + Date.now(),
+        childId: recipient.id,
+        dateLabel: 'Только что',
+        text: 'Награда за задание: «' + task.title + '» (' + approver.name + ')',
+        delta: +raw
+      });
+    }
+
+    task.completedCount = (task.completedCount || 0) + 1;
+    task.lastApprovedLabel = approver.name + ' • только что';
+    state.tasksError = null;
+
+    if (task.recurrence === 'one_time') {
+      task.status = 'approved';
+      render();
+      showToast('Принято! Начислено ' + rewardLabel + ' для ' + recipient.name);
+      return;
+    }
+
+    if (task.recurrence === 'daily' && task.dueIso) {
+      task.dueIso = new Date(Date.parse(task.dueIso) + DAY_MS).toISOString();
+    } else if (task.recurrence === 'weekly' && task.dueIso) {
+      task.dueIso = new Date(Date.parse(task.dueIso) + 7 * DAY_MS).toISOString();
+    }
+
+    task.submissionNote = '';
+    task.rejectReason = '';
+    if (task.isOpenPool || !task.fixedAssigneeId) {
+      task.status = 'open';
+      task.assigneeId = null;
+    } else {
+      task.status = 'in_progress';
+      task.assigneeId = task.fixedAssigneeId;
+    }
+
+    render();
+    showToast(
+      'Начислено ' +
+        rewardLabel +
+        ' (' +
+        recipient.name +
+        ') • задание переоткрыто на следующий цикл'
+    );
   }
 
   function formatDateRu(isoString, includeTime) {
@@ -3295,9 +3613,13 @@
       title: 'Отчёты и статистика трат',
       subtitle: 'Аналитика расходов за неделю, месяц и год — свои траты и траты родных'
     },
+    tasks: {
+      title: 'Задания и мотивация детей',
+      subtitle: 'Задания от родителей с наградой в бонусах ★ или валютах (RUB, USD, EUR), проверка и история выплат'
+    },
     kids: {
-      title: 'Детский кабинет: задания и бонусы',
-      subtitle: 'Мотивация детей, начисление бонусов от родителей и конвертация в деньги'
+      title: 'Детский кабинет: бонусы и обмен',
+      subtitle: 'Детские балансы, конвертация накопленных бонусов ★ в рубли и сводка заданий'
     },
     piggy: {
       title: 'Копилка с честными процентами',
@@ -3328,12 +3650,36 @@
       familyBadge.textContent = String(state.members.length);
     }
 
-    const pendingChoresCount = state.chores.filter(function (c) {
-      return c.status === 'pending';
+    const submittedTasksCount = state.tasks.filter(function (t) {
+      return t.status === 'submitted';
     }).length;
+    const activeTasksCount = state.tasks.filter(function (t) {
+      return t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted';
+    }).length;
+    const childTasksCount = state.tasks.filter(function (t) {
+      return (
+        (t.assigneeId === activeMember.id &&
+          (t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted')) ||
+        (!t.assigneeId && t.status === 'open')
+      );
+    }).length;
+
+    const tasksBadge = document.getElementById('nav-tasks-badge');
+    if (tasksBadge) {
+      if (activeMember.role === 'child') {
+        tasksBadge.textContent = String(childTasksCount);
+        tasksBadge.classList.remove('nav-badge-amber');
+      } else {
+        tasksBadge.textContent = String(
+          submittedTasksCount > 0 ? submittedTasksCount : activeTasksCount
+        );
+        tasksBadge.classList.toggle('nav-badge-amber', submittedTasksCount > 0);
+      }
+    }
+
     const kidsBadge = document.getElementById('nav-kids-badge');
     if (kidsBadge) {
-      kidsBadge.textContent = pendingChoresCount > 0 ? String(pendingChoresCount) : '★';
+      kidsBadge.textContent = '★';
     }
 
     // Session user badge in topbar
@@ -3595,8 +3941,7 @@
           '<div class="num tx-amount ' +
           escapeHtml(tx.type) +
           '" style="flex-shrink:0;">' +
-          sign +
-          formatTxAmount(tx) +
+          escapeHtml(formatTxDisplayAmount(tx)) +
           '</div>' +
           '</div>'
         );
@@ -3954,8 +4299,7 @@
                 '<div class="tx-amount num ' +
                 escapeHtml(tx.type) +
                 '">' +
-                sign +
-                formatTxAmount(tx) +
+                escapeHtml(formatTxDisplayAmount(tx)) +
                 '</div>' +
                 '</div>'
               );
@@ -4004,6 +4348,9 @@
       '<option value="bonus"' +
       (f.type === 'bonus' ? ' selected' : '') +
       '>Конвертация бонусов</option>' +
+      '<option value="task_reward"' +
+      (f.type === 'task_reward' ? ' selected' : '') +
+      '>Награды за задания</option>' +
       '<option value="transfer"' +
       (f.type === 'transfer' ? ' selected' : '') +
       '>Внутренние переводы</option>' +
@@ -4444,7 +4791,528 @@
     );
   }
 
-  /* ---------- Screen 4: Kids Cabinet (Детский кабинет) ---------- */
+  /* ---------- Screen 4A: Tasks Tab (Вкладка «Задания», #tasks) ---------- */
+
+  function getTaskStatusMeta(task) {
+    if (task.status === 'submitted') {
+      return { pillClass: 'pending', cardState: 'state-submitted', label: 'На проверке' };
+    }
+    if (task.status === 'in_progress' && task.rejectReason) {
+      return { pillClass: 'returned', cardState: 'state-returned', label: 'На доработке' };
+    }
+    if (task.status === 'in_progress') {
+      return { pillClass: 'in-progress', cardState: 'state-in_progress', label: 'В работе' };
+    }
+    if (task.status === 'approved') {
+      return { pillClass: 'done', cardState: 'state-approved', label: 'Выполнено ✓' };
+    }
+    if (task.status === 'cancelled') {
+      return { pillClass: 'cancelled', cardState: 'state-cancelled', label: 'Отменено' };
+    }
+    return {
+      pillClass: 'available',
+      cardState: 'state-open',
+      label: task.assigneeId ? 'Назначено' : 'Доступно всем'
+    };
+  }
+
+  function renderTasksScreen() {
+    const active = getActiveMember();
+    const isAdult = isAdultMode();
+    const children = state.members.filter(function (m) { return m.role === 'child'; });
+
+    const submittedTasks = state.tasks.filter(function (t) { return t.status === 'submitted'; });
+    const allActiveTasks = state.tasks.filter(function (t) {
+      return t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted';
+    });
+    const availablePoolTasks = state.tasks.filter(function (t) {
+      return t.status === 'open' && !t.assigneeId;
+    });
+    const doneOrCancelledTasks = state.tasks.filter(function (t) {
+      return t.status === 'approved' || t.status === 'cancelled';
+    });
+    const childMineTasks = state.tasks.filter(function (t) {
+      return (
+        t.assigneeId === active.id &&
+        (t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted')
+      );
+    });
+    const childDoneTasks = state.tasks.filter(function (t) {
+      return (
+        t.assigneeId === active.id &&
+        (t.status === 'approved' || (t.completedCount > 0 && t.recurrence !== 'one_time'))
+      );
+    });
+
+    const activeFilter = isAdult ? state.tasksParentFilter : state.tasksChildModeFilter;
+
+    let visibleTasks = state.tasks.filter(function (t) {
+      if (isAdult) {
+        if (state.tasksSelectedChildFilter === 'any' && t.assigneeId !== null) return false;
+        if (
+          state.tasksSelectedChildFilter !== 'all' &&
+          state.tasksSelectedChildFilter !== 'any' &&
+          t.assigneeId !== state.tasksSelectedChildFilter
+        ) {
+          return false;
+        }
+        if (activeFilter === 'review') return t.status === 'submitted';
+        if (activeFilter === 'available') return t.status === 'open' && !t.assigneeId;
+        if (activeFilter === 'done') return t.status === 'approved' || t.status === 'cancelled';
+        return t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted';
+      }
+
+      if (activeFilter === 'available') return t.status === 'open' && !t.assigneeId;
+      if (activeFilter === 'done') {
+        return (
+          t.assigneeId === active.id &&
+          (t.status === 'approved' || (t.completedCount > 0 && t.recurrence !== 'one_time'))
+        );
+      }
+      return (
+        t.assigneeId === active.id &&
+        (t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted')
+      );
+    });
+
+    // Order priority: submitted (for adults) / returned (for kids) first, then in_progress, open, archived
+    const orderWeight = function (t) {
+      if (isAdult) {
+        if (t.status === 'submitted') return 1;
+        if (t.status === 'in_progress' && t.rejectReason) return 2;
+        if (t.status === 'in_progress') return 3;
+        if (t.status === 'open') return 4;
+        return 5;
+      }
+      if (t.status === 'in_progress' && t.rejectReason) return 1;
+      if (t.status === 'in_progress' || (t.status === 'open' && t.assigneeId === active.id)) return 2;
+      if (t.status === 'open') return 3;
+      if (t.status === 'submitted') return 4;
+      return 5;
+    };
+    visibleTasks = visibleTasks.slice().sort(function (a, b) {
+      return orderWeight(a) - orderWeight(b);
+    });
+
+    let heroHtml = '';
+    if (isAdult) {
+      heroHtml =
+        '<div class="tasks-hero parent-view">' +
+        '<div class="tasks-hero-top">' +
+        '<div style="min-width:0;">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">' +
+        '<span class="member-role-pill ' +
+        escapeHtml(active.role) +
+        '">Режим родителя • ' +
+        escapeHtml(active.name) +
+        '</span>' +
+        (submittedTasks.length > 0
+          ? '<span class="status-pill pending">Ждут проверки: ' + submittedTasks.length + '</span>'
+          : '<span class="status-pill done">Все сданные задания проверены</span>') +
+        '<span class="task-meta-pill">Активных: ' +
+        allActiveTasks.length +
+        '</span>' +
+        '</div>' +
+        '<h2 class="card-title" style="font-size:18px;">Управление детскими заданиями и наградами</h2>' +
+        '<p class="card-subtitle">Ставьте разовые и повторяемые поручения с выплатой в бонусах ★ (из пула контракта) или валютах RUB / USD / EUR (со счёта родителя при приёмке)</p>' +
+        '</div>' +
+        '<button type="button" class="btn btn-primary" style="padding:10px 16px;flex-shrink:0;" data-action="open-modal" data-modal="create-task" data-testid="btn-open-create-task">+ Создать задание</button>' +
+        '</div>' +
+        '<div class="tasks-wallets-strip num">' +
+        '<div class="tasks-wallet-pill bonus">' +
+        '<div class="tasks-wallet-label">Бонусный пул контракта (★)</div>' +
+        '<div class="tasks-wallet-val">' +
+        state.treasuryReserves.bonusEmissionPool.toLocaleString('ru-RU') +
+        ' ★</div>' +
+        '</div>' +
+        '<div class="tasks-wallet-pill">' +
+        '<div class="tasks-wallet-label">Ваш счёт RUB (' +
+        escapeHtml(active.name) +
+        ')</div>' +
+        '<div class="tasks-wallet-val">' +
+        formatDenomRaw(getMemberRawBalance(active, 'urub'), 'urub', false) +
+        '</div>' +
+        '</div>' +
+        '<div class="tasks-wallet-pill">' +
+        '<div class="tasks-wallet-label">Ваш счёт USD ($)</div>' +
+        '<div class="tasks-wallet-val">' +
+        formatDenomRaw(getMemberRawBalance(active, 'uusd'), 'uusd', false) +
+        '</div>' +
+        '</div>' +
+        '<div class="tasks-wallet-pill">' +
+        '<div class="tasks-wallet-label">Ваш счёт EUR (€)</div>' +
+        '<div class="tasks-wallet-val">' +
+        formatDenomRaw(getMemberRawBalance(active, 'ueur'), 'ueur', false) +
+        '</div>' +
+        '</div>' +
+        '</div>' +
+        '</div>';
+    } else {
+      heroHtml =
+        '<div class="tasks-hero child-view">' +
+        '<div class="tasks-hero-top">' +
+        '<div style="display:flex;align-items:center;gap:12px;min-width:0;">' +
+        '<div class="avatar-lg" style="width:48px;height:48px;font-size:16px;background:' +
+        escapeHtml(active.color) +
+        '">' +
+        escapeHtml(active.avatar) +
+        '</div>' +
+        '<div style="min-width:0;">' +
+        '<h2 class="card-title" style="font-size:18px;">Мои задания и награды — ' +
+        escapeHtml(active.name) +
+        '</h2>' +
+        '<p class="card-subtitle">Бери свободные задания, отмечай выполнение с коротким комментарием и получай бонусы ★ или валюту на свой кошелёк</p>' +
+        '</div>' +
+        '</div>' +
+        '<button type="button" class="btn btn-sm btn-amber" data-action="navigate" data-screen="kids">★ Обменять бонусы в ₽ →</button>' +
+        '</div>' +
+        '<div class="tasks-wallets-strip num">' +
+        '<div class="tasks-wallet-pill bonus">' +
+        '<div class="tasks-wallet-label">Мои бонусы (★)</div>' +
+        '<div class="tasks-wallet-val">' +
+        formatDenomRaw(getMemberRawBalance(active, 'ubonus'), 'ubonus', false) +
+        '</div>' +
+        '</div>' +
+        '<div class="tasks-wallet-pill">' +
+        '<div class="tasks-wallet-label">Кошелёк RUB (₽)</div>' +
+        '<div class="tasks-wallet-val">' +
+        formatDenomRaw(getMemberRawBalance(active, 'urub'), 'urub', false) +
+        '</div>' +
+        '</div>' +
+        '<div class="tasks-wallet-pill">' +
+        '<div class="tasks-wallet-label">Кошелёк USD ($)</div>' +
+        '<div class="tasks-wallet-val">' +
+        formatDenomRaw(getMemberRawBalance(active, 'uusd'), 'uusd', false) +
+        '</div>' +
+        '</div>' +
+        '<div class="tasks-wallet-pill">' +
+        '<div class="tasks-wallet-label">Кошелёк EUR (€)</div>' +
+        '<div class="tasks-wallet-val">' +
+        formatDenomRaw(getMemberRawBalance(active, 'ueur'), 'ueur', false) +
+        '</div>' +
+        '</div>' +
+        '</div>' +
+        '</div>';
+    }
+
+    const filterTabsHtml = isAdult
+      ? '<div class="segmented" role="tablist" data-testid="tasks-filter-tabs">' +
+        '<button type="button" class="seg-btn' +
+        (activeFilter === 'review' ? ' active' : '') +
+        (submittedTasks.length > 0 ? ' review-highlight' : '') +
+        '" data-action="set-tasks-filter" data-filter="review" data-testid="tasks-filter-review">' +
+        'На проверке<span class="seg-btn-count num">' +
+        submittedTasks.length +
+        '</span></button>' +
+        '<button type="button" class="seg-btn' +
+        (activeFilter === 'all' ? ' active' : '') +
+        '" data-action="set-tasks-filter" data-filter="all" data-testid="tasks-filter-all">' +
+        'Все активные<span class="seg-btn-count num">' +
+        allActiveTasks.length +
+        '</span></button>' +
+        '<button type="button" class="seg-btn' +
+        (activeFilter === 'available' ? ' active' : '') +
+        '" data-action="set-tasks-filter" data-filter="available" data-testid="tasks-filter-available">' +
+        'Доступные<span class="seg-btn-count num">' +
+        availablePoolTasks.length +
+        '</span></button>' +
+        '<button type="button" class="seg-btn' +
+        (activeFilter === 'done' ? ' active' : '') +
+        '" data-action="set-tasks-filter" data-filter="done" data-testid="tasks-filter-done">' +
+        'Выполненные / Архив<span class="seg-btn-count num">' +
+        doneOrCancelledTasks.length +
+        '</span></button>' +
+        '</div>'
+      : '<div class="segmented" role="tablist" data-testid="tasks-filter-tabs">' +
+        '<button type="button" class="seg-btn' +
+        (activeFilter === 'mine' ? ' active' : '') +
+        '" data-action="set-tasks-filter" data-filter="mine" data-testid="tasks-filter-mine">' +
+        'Мои задания<span class="seg-btn-count num">' +
+        childMineTasks.length +
+        '</span></button>' +
+        '<button type="button" class="seg-btn' +
+        (activeFilter === 'available' ? ' active' : '') +
+        '" data-action="set-tasks-filter" data-filter="available" data-testid="tasks-filter-available">' +
+        'Доступные всем<span class="seg-btn-count num">' +
+        availablePoolTasks.length +
+        '</span></button>' +
+        '<button type="button" class="seg-btn' +
+        (activeFilter === 'done' ? ' active' : '') +
+        '" data-action="set-tasks-filter" data-filter="done" data-testid="tasks-filter-done">' +
+        'Выполненные<span class="seg-btn-count num">' +
+        childDoneTasks.length +
+        '</span></button>' +
+        '</div>';
+
+    const childFilterSelectHtml = isAdult
+      ? '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<label for="tasks-child-filter-el" style="font-size:12.5px;font-weight:600;color:var(--text-secondary);">Ребёнок:</label>' +
+        '<select id="tasks-child-filter-el" class="filter-control" data-change="tasks-child-filter" data-testid="tasks-child-filter">' +
+        '<option value="all"' +
+        (state.tasksSelectedChildFilter === 'all' ? ' selected' : '') +
+        '>Все дети и общие</option>' +
+        '<option value="any"' +
+        (state.tasksSelectedChildFilter === 'any' ? ' selected' : '') +
+        '>Любому ребёнку (свободные)</option>' +
+        children
+          .map(function (c) {
+            return (
+              '<option value="' +
+              escapeHtml(c.id) +
+              '"' +
+              (state.tasksSelectedChildFilter === c.id ? ' selected' : '') +
+              '>' +
+              escapeHtml(c.name + ' (' + c.relation + ')') +
+              '</option>'
+            );
+          })
+          .join('') +
+        '</select>' +
+        '</div>'
+      : '';
+
+    const errorBannerHtml = state.tasksError
+      ? '<div class="tasks-error-banner" data-testid="tasks-error-banner">' +
+        '<div><strong>Не удалось начислить награду:</strong> ' +
+        escapeHtml(state.tasksError.message) +
+        '</div>' +
+        '<button type="button" class="btn btn-sm btn-outline" data-action="dismiss-tasks-error">Понятно</button>' +
+        '</div>'
+      : '';
+
+    const cardsHtml =
+      visibleTasks.length === 0
+        ? '<div class="card" style="text-align:center;padding:32px 20px;color:var(--text-muted);">' +
+          '<div style="font-weight:700;font-size:15px;color:var(--text-secondary);margin-bottom:4px;">В этом срезе пока нет заданий</div>' +
+          '<div style="font-size:13px;">Переключите вкладку фильтра' +
+          (isAdult ? ' или нажмите «+ Создать задание», чтобы добавить новое поручение.' : ', чтобы посмотреть открытые задания для всей семьи.') +
+          '</div>' +
+          '</div>'
+        : visibleTasks
+            .map(function (t) {
+              const stMeta = getTaskStatusMeta(t);
+              const recMeta = RECURRENCE_META[t.recurrence] || RECURRENCE_META.one_time;
+              const isBonus = t.rewardDenom === 'ubonus';
+              const rewardText = formatDenomRaw(t.rewardAmountRaw, t.rewardDenom, true);
+              const overdue = isTaskOverdue(t);
+              const assignee = t.assigneeId ? getMember(t.assigneeId) : null;
+              const creator = t.createdById ? getMember(t.createdById) : null;
+
+              const assigneeHtml = assignee
+                ? '<span class="task-meta-pill" data-testid="task-assignee-' +
+                  escapeHtml(t.id) +
+                  '">' +
+                  '<span class="avatar-sm" style="width:18px;height:18px;font-size:9px;background:' +
+                  escapeHtml(assignee.color) +
+                  '">' +
+                  escapeHtml(assignee.avatar) +
+                  '</span>' +
+                  escapeHtml(assignee.name) +
+                  '</span>'
+                : '<span class="task-meta-pill any-child" data-testid="task-assignee-' +
+                  escapeHtml(t.id) +
+                  '">Любому ребёнку</span>';
+
+              const recurrenceText =
+                recMeta.label +
+                (t.completedCount > 0 && t.recurrence !== 'one_time'
+                  ? ' • цикл ×' + t.completedCount
+                  : '');
+
+              const dueText = t.dueIso ? 'Срок: до ' + formatDateRu(t.dueIso, false) : 'Без срока';
+
+              const overdueHtml = overdue
+                ? '<span class="task-meta-pill overdue" data-testid="task-overdue-badge-' +
+                  escapeHtml(t.id) +
+                  '">Просрочено</span>'
+                : '';
+
+              const submissionCalloutHtml =
+                t.submissionNote && (t.status === 'submitted' || t.status === 'approved')
+                  ? '<div class="task-note-callout submission">' +
+                    '<div style="font-weight:700;margin-bottom:2px;">Комментарий ребёнка' +
+                    (assignee ? ' (' + escapeHtml(assignee.name) + ')' : '') +
+                    ' при сдаче:</div>' +
+                    '<div data-testid="task-submission-note-' +
+                    escapeHtml(t.id) +
+                    '">«' +
+                    escapeHtml(t.submissionNote) +
+                    '»</div>' +
+                    (isAdult && t.status === 'submitted'
+                      ? '<div class="num" style="margin-top:6px;font-size:11.5px;color:#92400e;">' +
+                        (isBonus
+                          ? 'Источник выплаты: бонусный пул контракта family-core (доступно ' +
+                            state.treasuryReserves.bonusEmissionPool +
+                            ' ★)'
+                          : 'Источник выплаты: ваш валютный счёт ' +
+                            (REWARD_DENOMS[t.rewardDenom] ? REWARD_DENOMS[t.rewardDenom].code : 'RUB') +
+                            ' (' +
+                            escapeHtml(active.name) +
+                            ', доступно ' +
+                            formatDenomRaw(getMemberRawBalance(active, t.rewardDenom), t.rewardDenom, false) +
+                            ')') +
+                        '</div>'
+                      : '') +
+                    '</div>'
+                  : '';
+
+              const rejectCalloutHtml =
+                t.rejectReason && t.status === 'in_progress'
+                  ? '<div class="task-note-callout rejected">' +
+                    '<div style="font-weight:700;margin-bottom:2px;">Возвращено на доработку родителем:</div>' +
+                    '<div data-testid="task-reject-reason-' +
+                    escapeHtml(t.id) +
+                    '">' +
+                    escapeHtml(t.rejectReason) +
+                    '</div>' +
+                    '</div>'
+                  : '';
+
+              let actionsHtml = '';
+              if (isAdult) {
+                if (t.status === 'submitted') {
+                  actionsHtml =
+                    '<button type="button" class="btn btn-emerald" data-action="approve-task" data-task-id="' +
+                    escapeHtml(t.id) +
+                    '" data-testid="task-approve-btn-' +
+                    escapeHtml(t.id) +
+                    '">✓ Принять и начислить (' +
+                    escapeHtml(rewardText) +
+                    ')</button>' +
+                    '<button type="button" class="btn btn-rose-outline" data-action="open-reject-task" data-task-id="' +
+                    escapeHtml(t.id) +
+                    '" data-testid="task-open-reject-btn-' +
+                    escapeHtml(t.id) +
+                    '">↩ Вернуть на доработку</button>' +
+                    '<button type="button" class="btn btn-sm btn-outline" data-action="cancel-task" data-task-id="' +
+                    escapeHtml(t.id) +
+                    '" data-testid="task-cancel-btn-' +
+                    escapeHtml(t.id) +
+                    '">Отменить</button>';
+                } else if (t.status === 'open' || t.status === 'in_progress') {
+                  actionsHtml =
+                    '<button type="button" class="btn btn-sm btn-outline" data-action="cancel-task" data-task-id="' +
+                    escapeHtml(t.id) +
+                    '" data-testid="task-cancel-btn-' +
+                    escapeHtml(t.id) +
+                    '">' +
+                    (t.recurrence !== 'one_time' ? 'Завершить серию / Отменить' : 'Отменить задание') +
+                    '</button>';
+                }
+              } else {
+                if (t.status === 'open' && !t.assigneeId) {
+                  actionsHtml =
+                    '<button type="button" class="btn btn-primary" data-action="claim-task" data-task-id="' +
+                    escapeHtml(t.id) +
+                    '" data-testid="task-claim-btn-' +
+                    escapeHtml(t.id) +
+                    '">Взять задание себе</button>';
+                } else if (
+                  t.assigneeId === active.id &&
+                  (t.status === 'in_progress' || t.status === 'open')
+                ) {
+                  actionsHtml =
+                    '<button type="button" class="btn btn-emerald" data-action="open-submit-task" data-task-id="' +
+                    escapeHtml(t.id) +
+                    '" data-testid="task-open-submit-btn-' +
+                    escapeHtml(t.id) +
+                    '">✓ Выполнено</button>';
+                } else if (t.status === 'submitted' && t.assigneeId === active.id) {
+                  actionsHtml =
+                    '<span style="font-size:12px;font-weight:600;color:var(--amber-700);">Ожидает подтверждения родителей</span>';
+                }
+              }
+
+              const footerLeftMeta =
+                (creator ? 'Создал(а): ' + escapeHtml(creator.name) : '') +
+                (t.lastApprovedLabel
+                  ? (creator ? ' • ' : '') + 'Последняя приёмка: ' + escapeHtml(t.lastApprovedLabel)
+                  : '');
+
+              return (
+                '<article class="task-card ' +
+                stMeta.cardState +
+                '" data-testid="task-card-' +
+                escapeHtml(t.id) +
+                '">' +
+                '<div class="task-card-header">' +
+                '<div class="task-card-main">' +
+                '<h3 class="task-card-title">' +
+                escapeHtml(t.title) +
+                '</h3>' +
+                '<div class="task-badges-row">' +
+                '<span class="status-pill ' +
+                stMeta.pillClass +
+                '" data-testid="task-status-' +
+                escapeHtml(t.id) +
+                '">' +
+                escapeHtml(stMeta.label) +
+                '</span>' +
+                assigneeHtml +
+                '<span class="task-meta-pill recurrence num" data-testid="task-recurrence-' +
+                escapeHtml(t.id) +
+                '">' +
+                escapeHtml(recurrenceText) +
+                '</span>' +
+                '<span class="task-meta-pill num" data-testid="task-due-' +
+                escapeHtml(t.id) +
+                '">' +
+                escapeHtml(dueText) +
+                '</span>' +
+                overdueHtml +
+                '</div>' +
+                '</div>' +
+                '<div class="task-reward-box' +
+                (isBonus ? ' bonus' : '') +
+                '">' +
+                '<div class="task-reward-amount num" data-testid="task-reward-' +
+                escapeHtml(t.id) +
+                '">' +
+                escapeHtml(rewardText) +
+                '</div>' +
+                '<div class="task-reward-source">' +
+                (isBonus
+                  ? 'Бонусы ★ • из пула'
+                  : (REWARD_DENOMS[t.rewardDenom] ? REWARD_DENOMS[t.rewardDenom].code : 'RUB') +
+                    ' • со счёта родителя') +
+                '</div>' +
+                '</div>' +
+                '</div>' +
+                (t.description
+                  ? '<p class="task-desc">' + escapeHtml(t.description) + '</p>'
+                  : '') +
+                rejectCalloutHtml +
+                submissionCalloutHtml +
+                '<div class="task-card-footer">' +
+                '<div style="font-size:11.5px;color:var(--text-muted);">' +
+                footerLeftMeta +
+                '</div>' +
+                '<div class="task-actions-group">' +
+                actionsHtml +
+                '</div>' +
+                '</div>' +
+                '</article>'
+              );
+            })
+            .join('');
+
+    return (
+      renderRoleBanner() +
+      '<section data-testid="tasks-screen">' +
+      heroHtml +
+      errorBannerHtml +
+      '<div class="tasks-toolbar">' +
+      filterTabsHtml +
+      childFilterSelectHtml +
+      '</div>' +
+      '<div class="tasks-list">' +
+      cardsHtml +
+      '</div>' +
+      '</section>'
+    );
+  }
+
+  /* ---------- Screen 4B: Kids Cabinet (Детский кабинет) ---------- */
 
   function renderKidsCabinet() {
     const isAdult = isAdultMode();
@@ -4459,61 +5327,67 @@
     const clampedAmount = Math.max(0, Math.min(maxConvert, Number(state.convertBonusAmount) || 0));
     const rubPreview = clampedAmount * BONUS_RATE_RUB;
 
-    const childChores = state.chores.filter(function (c) {
-      return c.childId === child.id;
+    const childTasks = state.tasks.filter(function (t) {
+      return (
+        t.assigneeId === child.id ||
+        (!t.assigneeId && t.status === 'open')
+      );
     });
 
-    const choresHtml = childChores
-      .map(function (ch) {
-        let statusBadge = '';
-        let actionBtn = '';
-        if (ch.status === 'available') {
-          statusBadge = '<span class="status-pill available">Доступно</span>';
-          actionBtn =
-            '<button type="button" class="btn btn-sm btn-outline" data-action="mark-chore-done" data-chore-id="' +
-            escapeHtml(ch.id) +
-            '">Отметить выполненным</button>';
-        } else if (ch.status === 'pending') {
-          statusBadge = '<span class="status-pill pending">На проверке у родителей</span>';
-          actionBtn = isAdult
-            ? '<button type="button" class="btn btn-sm btn-emerald" data-testid="approve-chore-' +
-              escapeHtml(ch.id) +
-              '" data-action="approve-chore" data-chore-id="' +
-              escapeHtml(ch.id) +
-              '">Подтвердить (+' +
-              ch.reward +
-              ' ★)</button>'
-            : '<span style="font-size:11.5px;color:var(--amber-700);font-weight:600;">Ожидает родителя</span>';
-        } else {
-          statusBadge = '<span class="status-pill done">Выполнено ✓</span>';
-          actionBtn = '<span style="font-size:12px;color:var(--emerald-700);font-weight:700;">+' + ch.reward + ' ★ зачислено</span>';
-        }
+    const choresSummaryHtml =
+      childTasks.length === 0
+        ? '<div style="font-size:13px;color:var(--text-muted);padding:12px 0;">Активных заданий сейчас нет. Откройте вкладку «Задания», чтобы поставить новое поручение.</div>'
+        : childTasks
+            .slice(0, 5)
+            .map(function (t) {
+              const stMeta = getTaskStatusMeta(t);
+              const rewardText = formatDenomRaw(t.rewardAmountRaw, t.rewardDenom, true);
+              const quickActionHtml =
+                t.status === 'submitted' && isAdult
+                  ? '<button type="button" class="btn btn-sm btn-emerald" data-testid="approve-chore-' +
+                    escapeHtml(t.id) +
+                    '" data-action="approve-task" data-task-id="' +
+                    escapeHtml(t.id) +
+                    '">Принять (' +
+                    escapeHtml(rewardText) +
+                    ')</button>'
+                  : '';
 
-        return (
-          '<div class="chore-item' +
-          (ch.status === 'done' ? ' completed' : '') +
-          '">' +
-          '<div style="min-width:0;">' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:3px;">' +
-          '<span style="font-weight:600;font-size:13.5px;">' +
-          escapeHtml(ch.title) +
-          '</span>' +
-          statusBadge +
-          '</div>' +
-          '<div style="font-size:12px;color:var(--text-muted);">' +
-          escapeHtml(ch.note) +
-          '</div>' +
-          '</div>' +
-          '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
-          '<span class="chore-reward num">+' +
-          ch.reward +
-          ' ★</span>' +
-          actionBtn +
-          '</div>' +
-          '</div>'
-        );
-      })
-      .join('');
+              return (
+                '<div class="chore-item' +
+                (t.status === 'approved' ? ' completed' : '') +
+                '">' +
+                '<div style="min-width:0;">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:3px;">' +
+                '<span style="font-weight:600;font-size:13.5px;">' +
+                escapeHtml(t.title) +
+                '</span>' +
+                '<span class="status-pill ' +
+                stMeta.pillClass +
+                '">' +
+                escapeHtml(stMeta.label) +
+                '</span>' +
+                '</div>' +
+                '<div style="font-size:12px;color:var(--text-muted);">' +
+                escapeHtml(
+                  t.rejectReason
+                    ? 'Доработка: ' + t.rejectReason
+                    : t.submissionNote
+                    ? 'Отчёт: ' + t.submissionNote
+                    : (RECURRENCE_META[t.recurrence] || RECURRENCE_META.one_time).label
+                ) +
+                '</div>' +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                '<span class="chore-reward num">' +
+                escapeHtml(rewardText) +
+                '</span>' +
+                quickActionHtml +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('');
 
     const childLogHtml = state.bonusLog
       .filter(function (l) { return l.childId === child.id; })
@@ -4588,6 +5462,11 @@
       '<div><div style="font-size:11.5px;color:#92400e;">Карманный счёт</div><div style="font-size:19px;font-weight:800;color:#78350f;" data-testid="kid-rub-balance">' +
       formatRub(child.balance, false) +
       '</div></div>' +
+      '<div><div style="font-size:11.5px;color:#92400e;">Валюта USD / EUR</div><div style="font-size:17px;font-weight:800;color:#78350f;">' +
+      formatDenomRaw(getMemberRawBalance(child, 'uusd'), 'uusd', false) +
+      ' • ' +
+      formatDenomRaw(getMemberRawBalance(child, 'ueur'), 'ueur', false) +
+      '</div></div>' +
       '<div><div style="font-size:11.5px;color:#92400e;">В копилке с %</div><div style="font-size:19px;font-weight:800;color:#065f46;">' +
       formatRub(piggyInfo.total, true) +
       '</div></div>' +
@@ -4599,20 +5478,24 @@
       '<div class="two-col-grid">' +
       '<div class="card">' +
       '<div class="card-header">' +
-      '<div><h2 class="card-title">Задания от родителей (' +
-      childChores.length +
-      ')</h2><p class="card-subtitle">За выполненные дела родители начисляют бонусные токены ★ в FirmaChain</p></div>' +
+      '<div><h2 class="card-title">Сводка заданий (' +
+      escapeHtml(child.name) +
+      ')</h2><p class="card-subtitle">Полное управление заданиями, валютами наград и проверкой — во вкладке «Задания»</p></div>' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="open-tasks-for-child" data-child-id="' +
+      escapeHtml(child.id) +
+      '">Все задания →</button>' +
       '</div>' +
       '<div class="chore-list">' +
-      choresHtml +
+      choresSummaryHtml +
       '</div>' +
+      '<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">' +
+      '<button type="button" class="btn btn-outline" style="flex:1;" data-action="open-tasks-for-child" data-child-id="' +
+      escapeHtml(child.id) +
+      '">Перейти во вкладку «Задания»</button>' +
       (isAdult
-        ? '<form data-submit="add-chore" style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;">' +
-          '<input type="text" name="title" class="filter-control" style="flex:1;min-width:160px;" placeholder="Новое задание от родителей..." required />' +
-          '<input type="number" name="reward" class="filter-control num" style="width:96px;" min="5" max="500" step="5" value="50" required />' +
-          '<button type="submit" class="btn btn-primary">+ Добавить задание</button>' +
-          '</form>'
+        ? '<button type="button" class="btn btn-primary" data-action="open-modal" data-modal="create-task">+ Создать задание</button>'
         : '') +
+      '</div>' +
       '</div>' +
       '<div style="display:flex;flex-direction:column;gap:16px;">' +
       '<div class="card">' +
@@ -5806,6 +6689,173 @@
         '<button type="submit" class="btn btn-primary" data-testid="edit-limit-submit">Обновить лимит</button>' +
         '</div>' +
         '</form>';
+    } else if (kind === 'create-task' && isAdult) {
+      const children = state.members.filter(function (m) { return m.role === 'child'; });
+      const assigneeOpts =
+        '<option value="any">Любому ребёнку (открытое задание)</option>' +
+        children
+          .map(function (c) {
+            return (
+              '<option value="' +
+              escapeHtml(c.id) +
+              '">' +
+              escapeHtml(c.name + ' (' + c.relation + ')') +
+              '</option>'
+            );
+          })
+          .join('');
+
+      const presetChipsHtml = TASK_TEMPLATES.map(function (tpl, idx) {
+        return (
+          '<button type="button" class="filter-chip" data-action="apply-task-template" data-tpl-index="' +
+          idx +
+          '">' +
+          escapeHtml(tpl.title) +
+          '</button>'
+        );
+      }).join('');
+
+      const defaultDueDate = new Date(getEffectiveNowMs() + 2 * DAY_MS).toISOString().slice(0, 10);
+
+      html =
+        '<div data-testid="create-task-modal">' +
+        '<h3 class="card-title" style="font-size:17px;margin-bottom:4px;">Новое задание для детей</h3>' +
+        '<p class="card-subtitle" style="margin-bottom:12px;">Выберите пример в 1 клик или заполните своё поручение с наградой в бонусах ★ или валюте</p>' +
+        '<div class="chip-row" style="margin-bottom:12px;">' +
+        presetChipsHtml +
+        '</div>' +
+        '<div id="create-task-modal-error" class="auth-alert error" hidden></div>' +
+        '<form data-submit="modal-create-task">' +
+        '<div class="form-field">' +
+        '<label for="task-title-input">Название задания</label>' +
+        '<input id="task-title-input" type="text" name="title" class="form-input" data-testid="task-title-input" placeholder="Например: Помыть посуду или Сделать уроки без напоминаний" value="Помыть посуду после ужина" required />' +
+        '</div>' +
+        '<div class="form-field">' +
+        '<label for="task-desc-input">Описание и критерий готовности</label>' +
+        '<textarea id="task-desc-input" name="description" rows="2" class="form-input" data-testid="task-desc-input" placeholder="Что именно нужно сделать (например: загрузить посудомойку и протереть стол)">Убрать со стола, загрузить посудомоечную машину и протереть столешницу</textarea>' +
+        '</div>' +
+        '<div class="modal-grid-2">' +
+        '<div class="form-field">' +
+        '<label for="task-assignee-select">Кому назначено</label>' +
+        '<select id="task-assignee-select" name="assignee" class="form-input" data-testid="task-assignee-select">' +
+        assigneeOpts +
+        '</select>' +
+        '</div>' +
+        '<div class="form-field">' +
+        '<label for="task-recurrence-select">Повторяемость</label>' +
+        '<select id="task-recurrence-select" name="recurrence" class="form-input" data-testid="task-recurrence-select">' +
+        '<option value="one_time">Разовое задание</option>' +
+        '<option value="daily">Ежедневное (+1 день)</option>' +
+        '<option value="weekly">Еженедельное (+7 дней)</option>' +
+        '<option value="repeatable">Многоразовое (по мере выполнения)</option>' +
+        '</select>' +
+        '</div>' +
+        '</div>' +
+        '<div class="modal-grid-2">' +
+        '<div class="form-field">' +
+        '<label for="task-reward-denom-select">Валюта / тип награды</label>' +
+        '<select id="task-reward-denom-select" name="rewardDenom" class="form-input" data-change="task-reward-denom" data-testid="task-reward-denom-select">' +
+        '<option value="ubonus">Бонусы ★ (BONUS)</option>' +
+        '<option value="urub">Рубли ₽ (RUB)</option>' +
+        '<option value="uusd">Доллары $ (USD)</option>' +
+        '<option value="ueur">Евро € (EUR)</option>' +
+        '</select>' +
+        '</div>' +
+        '<div class="form-field">' +
+        '<label for="task-reward-amount-input" id="task-reward-amount-label">Размер награды (целые ★)</label>' +
+        '<input id="task-reward-amount-input" type="number" name="rewardAmount" class="form-input num" data-testid="task-reward-amount-input" min="1" max="1000000" step="1" value="50" required />' +
+        '</div>' +
+        '</div>' +
+        '<div id="task-reward-source-hint" class="num" style="font-size:12px;color:var(--text-secondary);background:var(--bg-subtle);border:1px solid var(--border-subtle);border-radius:9px;padding:8px 11px;margin-bottom:12px;">' +
+        'Выплата при приёмке: из бонусного пула контракта family-core (доступно <strong>' +
+        state.treasuryReserves.bonusEmissionPool.toLocaleString('ru-RU') +
+        ' ★</strong>).' +
+        '</div>' +
+        '<div class="form-field">' +
+        '<label for="task-due-input">Срок выполнения (опционально)</label>' +
+        '<input id="task-due-input" type="date" name="dueDate" class="form-input num" data-testid="task-due-input" value="' +
+        defaultDueDate +
+        '" />' +
+        '<span style="font-size:11.5px;color:var(--text-muted);">Можно очистить поле для бессрочного задания; просрочка не блокирует сдачу и приёмку.</span>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap;">' +
+        '<button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>' +
+        '<button type="submit" class="btn btn-primary" data-testid="task-create-submit">Создать задание</button>' +
+        '</div>' +
+        '</form>' +
+        '</div>';
+    } else if (kind === 'submit-task' && !isAdult) {
+      const task = state.tasks.find(function (t) { return t.id === extraMemberId; });
+      if (!task) return;
+      const rewardText = formatDenomRaw(task.rewardAmountRaw, task.rewardDenom, true);
+
+      html =
+        '<div data-testid="submit-task-modal">' +
+        '<h3 class="card-title" style="font-size:17px;margin-bottom:4px;">Отметить задание выполненным</h3>' +
+        '<p class="card-subtitle" style="margin-bottom:12px;">«' +
+        escapeHtml(task.title) +
+        '» • награда после проверки родителем: <strong class="num">' +
+        escapeHtml(rewardText) +
+        '</strong></p>' +
+        (task.rejectReason
+          ? '<div class="task-note-callout rejected" style="margin-bottom:12px;">' +
+            '<strong>Прошлое замечание родителя:</strong> ' +
+            escapeHtml(task.rejectReason) +
+            '</div>'
+          : '') +
+        '<form data-submit="modal-submit-task" data-task-id="' +
+        escapeHtml(task.id) +
+        '">' +
+        '<div class="form-field">' +
+        '<label for="task-submit-note-input">Короткий комментарий для родителей</label>' +
+        '<textarea id="task-submit-note-input" name="note" rows="3" class="form-input" data-testid="task-submit-note-input" placeholder="Напиши, что сделано (например: Всё помыл и протёр стол)" required>Всё выполнил аккуратно, можно проверять!</textarea>' +
+        '</div>' +
+        '<div class="chip-row" style="margin-bottom:14px;">' +
+        '<button type="button" class="filter-chip" data-action="preset-submit-note" data-note="Сделал сам без напоминаний, проверьте!">Без напоминаний</button>' +
+        '<button type="button" class="filter-chip" data-action="preset-submit-note" data-note="Исправил замечание и всё доделал до конца!">Исправил замечание</button>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">' +
+        '<button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>' +
+        '<button type="submit" class="btn btn-emerald" data-testid="task-submit-confirm-btn">Отправить на проверку</button>' +
+        '</div>' +
+        '</form>' +
+        '</div>';
+    } else if (kind === 'reject-task' && isAdult) {
+      const task = state.tasks.find(function (t) { return t.id === extraMemberId; });
+      if (!task) return;
+      const kid = task.assigneeId ? getMember(task.assigneeId) : null;
+
+      html =
+        '<div data-testid="reject-task-modal">' +
+        '<h3 class="card-title" style="font-size:17px;margin-bottom:4px;">Вернуть задание на доработку</h3>' +
+        '<p class="card-subtitle" style="margin-bottom:12px;">«' +
+        escapeHtml(task.title) +
+        '»' +
+        (kid ? ' • исполнитель: <strong>' + escapeHtml(kid.name) + '</strong>' : '') +
+        '</p>' +
+        (task.submissionNote
+          ? '<div class="task-note-callout submission" style="margin-bottom:12px;">' +
+            '<strong>Комментарий ребёнка:</strong> «' +
+            escapeHtml(task.submissionNote) +
+            '»</div>'
+          : '') +
+        '<form data-submit="modal-reject-task" data-task-id="' +
+        escapeHtml(task.id) +
+        '">' +
+        '<div class="form-field">' +
+        '<label for="task-reject-reason-input">Что нужно доделать (увидит ребёнок в карточке)</label>' +
+        '<textarea id="task-reject-reason-input" name="reason" rows="3" class="form-input" data-testid="task-reject-reason-input" placeholder="Спокойно подскажи, что осталось доделать..." required></textarea>' +
+        '</div>' +
+        '<div class="chip-row" style="margin-bottom:14px;">' +
+        '<button type="button" class="filter-chip" data-action="preset-reject-reason" data-reason="Пожалуйста, проверь ещё раз по списку и доделай оставшуюся часть.">Проверить по списку</button>' +
+        '<button type="button" class="filter-chip" data-action="preset-reject-reason" data-reason="Остались неубранные вещи на полке — сложи их и отправь снова.">Доубирать вещи</button>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">' +
+        '<button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>' +
+        '<button type="submit" class="btn btn-rose-outline" style="font-weight:700;" data-testid="task-reject-confirm-btn">Вернуть на доработку</button>' +
+        '</div>' +
+        '</form>' +
+        '</div>';
     }
 
     if (!html) return;
@@ -5847,6 +6897,8 @@
       container.innerHTML = renderTransactions();
     } else if (state.activeScreen === 'reports') {
       container.innerHTML = renderReports();
+    } else if (state.activeScreen === 'tasks') {
+      container.innerHTML = renderTasksScreen();
     } else if (state.activeScreen === 'kids') {
       container.innerHTML = renderKidsCabinet();
     } else if (state.activeScreen === 'piggy') {
@@ -5859,6 +6911,7 @@
   function setActiveMember(memberId) {
     const m = getMember(memberId);
     state.activeMemberId = m.id;
+    state.tasksError = null;
     if (m.role === 'admin') {
       state.lastAdminId = m.id;
     } else if (m.role === 'parent') {
@@ -6124,8 +7177,12 @@
       showToast('Профиль переключён на: ' + getActiveMember().name);
     } else if (action === 'reset-demo') {
       const wasAuth = state.isAuthenticated;
+      const prevScreen = state.activeScreen;
       state = createInitialState();
       state.isAuthenticated = wasAuth;
+      if (wasAuth && SCREEN_META[prevScreen]) {
+        state.activeScreen = prevScreen;
+      }
       render();
       showToast('Демо-данные прототипа восстановлены в исходное состояние');
     } else if (action === 'open-modal') {
@@ -6203,43 +7260,81 @@
       const kid = getMember(state.kidsSelectedChildId);
       state.convertBonusAmount = Math.min(100, kid.bonuses);
       render();
-    } else if (action === 'mark-chore-done') {
-      const ch = state.chores.find(function (c) {
-        return c.id === target.getAttribute('data-chore-id');
-      });
-      if (ch && ch.status === 'available') {
-        ch.status = 'pending';
-        ch.note = 'Отмечено выполненным — ожидает подтверждения родителя';
-        render();
-        showToast('Задание отправлено родителям на проверку');
+    } else if (action === 'open-tasks-for-child') {
+      if (isAdultMode()) {
+        state.tasksSelectedChildFilter = target.getAttribute('data-child-id') || 'all';
+        state.tasksParentFilter = 'all';
+      } else {
+        state.tasksChildModeFilter = 'mine';
       }
-    } else if (action === 'approve-chore') {
-      if (!isAdultMode()) {
-        showToast('Подтверждать задания могут только родители');
-        return;
+      navigateTo('tasks');
+    } else if (action === 'set-tasks-filter') {
+      const f = target.getAttribute('data-filter');
+      state.tasksError = null;
+      if (isAdultMode()) {
+        state.tasksParentFilter = f;
+      } else {
+        state.tasksChildModeFilter = f;
       }
-      const ch = state.chores.find(function (c) {
-        return c.id === target.getAttribute('data-chore-id');
+      render();
+    } else if (action === 'dismiss-tasks-error') {
+      state.tasksError = null;
+      render();
+    } else if (action === 'claim-task') {
+      const active = getActiveMember();
+      if (active.role !== 'child') return;
+      const task = state.tasks.find(function (t) {
+        return t.id === target.getAttribute('data-task-id');
       });
-      if (ch && ch.status === 'pending') {
-        const kid = getMember(ch.childId);
-        ch.status = 'done';
-        ch.note = 'Подтверждено (' + getActiveMember().name + ')';
-        kid.bonuses += ch.reward;
-        if (state.treasuryReserves.bonusEmissionPool >= ch.reward) {
-          state.treasuryReserves.bonusEmissionPool -= ch.reward;
-        }
+      if (task && task.status === 'open' && !task.assigneeId) {
+        task.assigneeId = active.id;
+        task.status = 'in_progress';
+        state.tasksChildModeFilter = 'mine';
         state.blockHeight += 1;
-        state.bonusLog.unshift({
-          id: 'bl-' + Date.now(),
-          childId: kid.id,
-          dateLabel: 'Только что',
-          text: 'Начислено за задание «' + ch.title + '» (' + getActiveMember().name + ')',
-          delta: +ch.reward
-        });
         render();
-        showToast('Начислено +' + ch.reward + ' ★ для ' + kid.name);
+        showToast('Задание «' + task.title + '» закреплено за тобой!');
       }
+    } else if (action === 'open-submit-task') {
+      openModal('submit-task', target.getAttribute('data-task-id'));
+    } else if (action === 'approve-task') {
+      approveTaskById(target.getAttribute('data-task-id'));
+    } else if (action === 'open-reject-task') {
+      openModal('reject-task', target.getAttribute('data-task-id'));
+    } else if (action === 'cancel-task') {
+      if (!isAdultMode()) return;
+      const task = state.tasks.find(function (t) {
+        return t.id === target.getAttribute('data-task-id');
+      });
+      if (task && task.status !== 'approved' && task.status !== 'cancelled') {
+        task.status = 'cancelled';
+        state.tasksError = null;
+        state.blockHeight += 1;
+        render();
+        showToast('Задание «' + task.title + '» отменено');
+      }
+    } else if (action === 'apply-task-template') {
+      const idx = Number(target.getAttribute('data-tpl-index')) || 0;
+      const tpl = TASK_TEMPLATES[idx];
+      if (!tpl) return;
+      const titleInp = document.querySelector('[data-testid="task-title-input"]');
+      const descInp = document.querySelector('[data-testid="task-desc-input"]');
+      const denomSel = document.querySelector('[data-testid="task-reward-denom-select"]');
+      const amtInp = document.querySelector('[data-testid="task-reward-amount-input"]');
+      const recSel = document.querySelector('[data-testid="task-recurrence-select"]');
+      if (titleInp) titleInp.value = tpl.title;
+      if (descInp) descInp.value = tpl.desc;
+      if (recSel) recSel.value = tpl.recurrence;
+      if (denomSel) {
+        denomSel.value = tpl.denom;
+        denomSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (amtInp) amtInp.value = tpl.amount;
+    } else if (action === 'preset-submit-note') {
+      const noteInp = document.querySelector('[data-testid="task-submit-note-input"]');
+      if (noteInp) noteInp.value = target.getAttribute('data-note') || '';
+    } else if (action === 'preset-reject-reason') {
+      const reasonInp = document.querySelector('[data-testid="task-reject-reason-input"]');
+      if (reasonInp) reasonInp.value = target.getAttribute('data-reason') || '';
     } else if (action === 'preset-bonus') {
       const val = Number(target.getAttribute('data-val')) || 0;
       const kid = getMember(state.kidsSelectedChildId);
@@ -6341,6 +7436,55 @@
       const f = el.files && el.files[0];
       if (f) decodeQrFromUploadedFile(f);
       el.value = '';
+    } else if (changeKind === 'tasks-child-filter') {
+      state.tasksSelectedChildFilter = el.value;
+      render();
+    } else if (changeKind === 'task-reward-denom') {
+      const denom = el.value;
+      const meta = REWARD_DENOMS[denom] || REWARD_DENOMS.ubonus;
+      const amtInput = document.querySelector('[data-testid="task-reward-amount-input"]');
+      const lbl = document.getElementById('task-reward-amount-label');
+      const hint = document.getElementById('task-reward-source-hint');
+      const active = getActiveMember();
+      if (amtInput) {
+        if (meta.decimals === 0) {
+          amtInput.step = '1';
+          amtInput.min = '1';
+          const cur = Math.round(Number(amtInput.value) || 50);
+          amtInput.value = String(Math.max(1, cur));
+        } else {
+          amtInput.step = '0.01';
+          amtInput.min = '0.01';
+          if (denom === 'urub') {
+            amtInput.value = '200.00';
+          } else {
+            amtInput.value = '10.00';
+          }
+        }
+      }
+      if (lbl) {
+        lbl.textContent =
+          meta.decimals === 0
+            ? 'Размер награды (целые ★)'
+            : 'Размер награды (' + meta.code + ' ' + meta.symbol + ', шаг 0.01)';
+      }
+      if (hint) {
+        if (meta.decimals === 0) {
+          hint.innerHTML =
+            'Выплата при приёмке: из бонусного пула контракта family-core (доступно <strong>' +
+            state.treasuryReserves.bonusEmissionPool.toLocaleString('ru-RU') +
+            ' ★</strong>).';
+        } else {
+          hint.innerHTML =
+            'Выплата при приёмке: с вашего валютного счёта ' +
+            escapeHtml(meta.code) +
+            ' (<strong>' +
+            escapeHtml(active.name) +
+            '</strong>, сейчас доступно <strong>' +
+            escapeHtml(formatDenomRaw(getMemberRawBalance(active, denom), denom, false)) +
+            '</strong>).';
+        }
+      }
     }
   });
 
@@ -6483,7 +7627,8 @@
         pinCode: pin,
         dailyLimitRub: inv.dailyLimitRub || 800,
         balance: 0,
-        bonuses: 25
+        bonuses: 25,
+        fxBalances: { USD: 0, EUR: 0 }
       };
       state.members.push(newKid);
       inv.status = 'used';
@@ -6541,7 +7686,8 @@
         pinCode: isChildRole ? (secretVal || '1234') : null,
         dailyLimitRub: isChildRole ? (inv.dailyLimitRub || 800) : null,
         balance: 0,
-        bonuses: isChildRole ? 20 : 0
+        bonuses: isChildRole ? 20 : 0,
+        fxBalances: { USD: 0, EUR: 0 }
       };
       state.members.push(newMember);
       inv.status = 'used';
@@ -6573,7 +7719,8 @@
         pinCode: null,
         dailyLimitRub: null,
         balance: initialMint,
-        bonuses: 0
+        bonuses: 0,
+        fxBalances: { USD: 0, EUR: 0 }
       };
       state.familyBankTitle = bankTitle || 'Семейный банк';
       state.auth.serverInitialized = true;
@@ -6593,7 +7740,8 @@
         }
       ];
       state.selectedPiggyId = 'piggy-family';
-      state.chores = [];
+      state.tasks = [];
+      state.tasksError = null;
       state.bonusLog = [];
       state.invites = [];
       state.treasuryReserves = {
@@ -6821,7 +7969,8 @@
         pinCode: role === 'child' ? secret : null,
         dailyLimitRub: role === 'child' ? limit : null,
         balance: 0,
-        bonuses: 0
+        bonuses: 0,
+        fxBalances: { USD: 0, EUR: 0 }
       });
       state.blockHeight += 1;
       closeModal();
@@ -6879,20 +8028,128 @@
         render();
         showToast(tx.comment ? 'Комментарий к операции сохранён' : 'Комментарий удалён');
       }
-    } else if (kind === 'add-chore') {
-      const title = (form.elements.title.value || '').trim();
-      const reward = Math.max(5, Number(form.elements.reward.value) || 50);
-      if (!title) return;
-      state.chores.unshift({
-        id: 'ch-' + Date.now(),
-        childId: state.kidsSelectedChildId,
+    } else if (kind === 'modal-create-task') {
+      if (!isAdultMode()) return;
+      const errEl = document.getElementById('create-task-modal-error');
+      const showModalError = function (msg) {
+        if (errEl) {
+          errEl.textContent = msg;
+          errEl.hidden = false;
+        } else {
+          showToast(msg);
+        }
+      };
+
+      const title = String(form.elements.title.value || '').trim();
+      const description = String(form.elements.description.value || '').trim();
+      const assigneeRaw = form.elements.assignee.value;
+      const denom = REWARD_DENOMS[form.elements.rewardDenom.value]
+        ? form.elements.rewardDenom.value
+        : 'ubonus';
+      const recurrence = RECURRENCE_META[form.elements.recurrence.value]
+        ? form.elements.recurrence.value
+        : 'one_time';
+      const dueDateVal = String(form.elements.dueDate.value || '').trim();
+      const rawInputNum = Number(form.elements.rewardAmount.value);
+
+      if (!title) {
+        showModalError('Укажите название задания.');
+        return;
+      }
+      if (!Number.isFinite(rawInputNum) || rawInputNum <= 0) {
+        showModalError('Размер награды должен быть больше нуля.');
+        return;
+      }
+
+      let rewardAmountRaw = 0;
+      if (REWARD_DENOMS[denom].decimals === 0) {
+        if (Math.abs(rawInputNum - Math.round(rawInputNum)) > 1e-9) {
+          showModalError('Награда в бонусах ★ должна быть целым числом.');
+          return;
+        }
+        rewardAmountRaw = Math.round(rawInputNum);
+      } else {
+        rewardAmountRaw = Math.round(rawInputNum * 100);
+      }
+      if (rewardAmountRaw <= 0) {
+        showModalError('Минимальный размер награды — 1 ★ или 0.01 в выбранной валюте.');
+        return;
+      }
+
+      const assigneeId = assigneeRaw === 'any' ? null : getMember(assigneeRaw).id;
+      const dueIso = dueDateVal ? dueDateVal + 'T18:00:00Z' : null;
+      const newTask = {
+        id: 'task-' + Date.now(),
         title: title,
-        reward: reward,
-        status: 'available',
-        note: 'Назначено родителем (' + getActiveMember().name + ')'
-      });
+        description: description,
+        createdById: getActiveMember().id,
+        assigneeId: assigneeId,
+        fixedAssigneeId: assigneeId,
+        isOpenPool: !assigneeId,
+        rewardDenom: denom,
+        rewardAmountRaw: rewardAmountRaw,
+        recurrence: recurrence,
+        completedCount: 0,
+        dueIso: dueIso,
+        status: assigneeId ? 'in_progress' : 'open',
+        submissionNote: '',
+        rejectReason: '',
+        lastApprovedLabel: ''
+      };
+
+      state.tasks.unshift(newTask);
+      state.blockHeight += 1;
+      state.tasksError = null;
+      if (state.tasksParentFilter === 'review' || state.tasksParentFilter === 'done') {
+        state.tasksParentFilter = 'all';
+      }
+      if (
+        state.tasksSelectedChildFilter !== 'all' &&
+        ((assigneeId && state.tasksSelectedChildFilter !== assigneeId) ||
+          (!assigneeId && state.tasksSelectedChildFilter !== 'any'))
+      ) {
+        state.tasksSelectedChildFilter = 'all';
+      }
+      closeModal();
       render();
-      showToast('Новое задание (+' + reward + ' ★) добавлено');
+      showToast(
+        'Создано задание «' +
+          title +
+          '» (' +
+          formatDenomRaw(rewardAmountRaw, denom, true) +
+          ')'
+      );
+    } else if (kind === 'modal-submit-task') {
+      const active = getActiveMember();
+      if (active.role !== 'child') return;
+      const taskId = form.getAttribute('data-task-id');
+      const task = state.tasks.find(function (t) { return t.id === taskId; });
+      if (!task || task.assigneeId !== active.id) return;
+      const note = String(form.elements.note.value || '').trim();
+      task.status = 'submitted';
+      task.submissionNote = note || 'Задание выполнено!';
+      task.rejectReason = '';
+      state.blockHeight += 1;
+      closeModal();
+      render();
+      showToast('Отправлено родителям на проверку!');
+    } else if (kind === 'modal-reject-task') {
+      if (!isAdultMode()) return;
+      const taskId = form.getAttribute('data-task-id');
+      const task = state.tasks.find(function (t) { return t.id === taskId; });
+      if (!task || task.status !== 'submitted') return;
+      const reason = String(form.elements.reason.value || '').trim();
+      if (!reason) {
+        showToast('Укажите короткий комментарий, что именно нужно доделать');
+        return;
+      }
+      task.status = 'in_progress';
+      task.rejectReason = reason + ' (' + getActiveMember().name + ')';
+      state.tasksError = null;
+      state.blockHeight += 1;
+      closeModal();
+      render();
+      showToast('Задание возвращено ребёнку на доработку');
     } else if (kind === 'convert-bonuses') {
       const kid = getMember(state.kidsSelectedChildId);
       const bonuses = Math.max(0, Math.min(kid.bonuses, Number(state.convertBonusAmount) || 0));
