@@ -298,12 +298,24 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	totalSupply, err := s.chain.TotalSupply(ctx, DefaultRubDenom)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "chain total supply: "+err.Error())
+		writeError(w, http.StatusBadGateway, "chain total supply (urub): "+err.Error())
 		return
 	}
-	usdSupply, _ := s.chain.TotalSupply(ctx, DefaultUsdDenom)
-	eurSupply, _ := s.chain.TotalSupply(ctx, DefaultEurDenom)
-	bonusSupply, _ := s.chain.TotalSupply(ctx, DefaultBonusDenom)
+	usdSupply, err := s.chain.TotalSupply(ctx, DefaultUsdDenom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "chain total supply (uusd): "+err.Error())
+		return
+	}
+	eurSupply, err := s.chain.TotalSupply(ctx, DefaultEurDenom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "chain total supply (ueur): "+err.Error())
+		return
+	}
+	bonusSupply, err := s.chain.TotalSupply(ctx, DefaultBonusDenom)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "chain total supply (ubonus): "+err.Error())
+		return
+	}
 	totalSupplyByDenom := map[string]int64{
 		DefaultRubDenom:   totalSupply,
 		DefaultUsdDenom:   usdSupply,
@@ -1533,6 +1545,15 @@ func (s *Server) handleApproveTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "не удалось прочитать задание: "+err.Error())
 		return
 	}
+	if task.Status != "submitted" {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("задание #%d не находится на проверке (текущий статус: %s)", taskID, task.Status))
+		return
+	}
+	if req.ExpectedRound != nil && *req.ExpectedRound > 0 && task.Round > 0 && *req.ExpectedRound != task.Round {
+		writeError(w, http.StatusConflict, fmt.Sprintf("задание #%d уже перешло в раунд %d (ожидался %d)", taskID, task.Round, *req.ExpectedRound))
+		return
+	}
+
 	rewardDenom := firstNonEmpty(task.RewardDenom, DefaultBonusDenom)
 	rewardAmtStr := firstNonEmpty(task.RewardAmount, task.RewardUbonus)
 	rewardAmt, parseErr := strconv.ParseInt(rewardAmtStr, 10, 64)
@@ -1556,7 +1577,11 @@ func (s *Server) handleApproveTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, "contract config: "+cfgErr.Error())
 			return
 		}
-		poolAvail, _ := strconv.ParseInt(cfgView.BonusEmissionPoolUbonus, 10, 64)
+		poolAvail, poolParseErr := strconv.ParseInt(strings.TrimSpace(cfgView.BonusEmissionPoolUbonus), 10, 64)
+		if poolParseErr != nil || poolAvail < 0 {
+			writeError(w, http.StatusBadGateway, "некорректный ответ контракта по пулу бонусов")
+			return
+		}
 		if poolAvail < rewardAmt {
 			shortfall := rewardAmt - poolAvail
 			mintMsg := tokentypes.NewMsgMint(s.boot.TreasuryAddr, DefaultBonusDenom, math.NewInt(shortfall), s.boot.TreasuryAddr)

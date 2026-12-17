@@ -421,8 +421,19 @@ async function main() {
     assert(feedText.includes('Полить цветы') && feedText.includes('30 ★'), `Expected bonus task reward in feed: ${feedText}`);
     assert(feedText.includes('Убрать письменный стол') && feedText.includes('5.00 $'), `Expected USD task reward in feed: ${feedText}`);
 
+    const assertTitlesNotClipped = async (label) => {
+      const clipped = await cdp.evalVal(`Array.from(document.querySelectorAll('.tx-list .tx-title')).map((el) => ({
+        text: el.textContent.trim(),
+        sw: el.scrollWidth,
+        cw: el.clientWidth,
+      })).filter((x) => x.sw > x.cw + 1)`);
+      assert(clipped.length === 0, `Truncated .tx-title on ${label}: ${JSON.stringify(clipped)}`);
+    };
+
+    await assertTitlesNotClipped('transactions-desktop-1440');
     await cdp.shot('tasks-10-transactions-desktop.png');
     await cdp.setViewport(400, 850);
+    await assertTitlesNotClipped('transactions-mobile-400');
     await cdp.shot('tasks-11-transactions-mobile.png');
 
     console.log('[8/8] Verifying zero external network requests and zero JS errors...');

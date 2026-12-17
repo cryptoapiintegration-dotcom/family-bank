@@ -25,6 +25,7 @@ type mockChainClient struct {
 	balances          map[string]map[string]int64
 	balancesErr       error
 	supply            map[string]int64
+	supplyErrDenom    string
 	tokens            map[string]TokenInfo
 	tokenDenoms       []string
 	broadcastCount    int
@@ -64,6 +65,9 @@ func (m *mockChainClient) Balances(ctx context.Context, addr string) (map[string
 }
 
 func (m *mockChainClient) TotalSupply(ctx context.Context, denom string) (int64, error) {
+	if m.supplyErrDenom != "" && m.supplyErrDenom == denom {
+		return 0, errors.New("supply rpc error for " + denom)
+	}
 	return m.supply[denom], nil
 }
 
@@ -973,6 +977,43 @@ func TestTasksAPIRewardsAutoFundAndRejectValidation(t *testing.T) {
 	if chain.broadcasts[beforeCount+1].Memo != "Награда за задание: Убрать комнату" {
 		t.Fatalf("unexpected bonus approve memo: %q", chain.broadcasts[beforeCount+1].Memo)
 	}
+
+	// Non-submitted task must fail with 400 and NOT broadcast MsgMint / auto-fund
+	tasksByID[3] = ContractTask{
+		TaskID:       3,
+		Title:        "Уже принято",
+		RewardDenom:  "ubonus",
+		RewardAmount: "50",
+		RewardUbonus: "50",
+		Status:       "approved",
+		Round:        2,
+	}
+	beforeNonSub := len(chain.broadcasts)
+	recNonSub := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/3/approve", setupResp.Token, nil)
+	if recNonSub.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-submitted task, got %d: %s", recNonSub.Code, recNonSub.Body.String())
+	}
+	if len(chain.broadcasts) != beforeNonSub {
+		t.Fatalf("expected 0 broadcasts for non-submitted task, got %d", len(chain.broadcasts)-beforeNonSub)
+	}
+
+	// Mismatched expected_round must fail with 409 and NOT broadcast MsgMint / auto-fund
+	beforeWrongRound := len(chain.broadcasts)
+	recWrongRound := doJSONReq(t, h, http.MethodPost, "/api/v1/tasks/2/approve", setupResp.Token, map[string]any{"expected_round": 99})
+	if recWrongRound.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for mismatched expected_round, got %d: %s", recWrongRound.Code, recWrongRound.Body.String())
+	}
+	if len(chain.broadcasts) != beforeWrongRound {
+		t.Fatalf("expected 0 broadcasts for mismatched round, got %d", len(chain.broadcasts)-beforeWrongRound)
+	}
+
+	// Dashboard must return 502 if secondary denom TotalSupply fails
+	chain.supplyErrDenom = DefaultUsdDenom
+	recDashErr := doJSONReq(t, h, http.MethodGet, "/api/v1/dashboard", setupResp.Token, nil)
+	if recDashErr.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on uusd TotalSupply error, got %d: %s", recDashErr.Code, recDashErr.Body.String())
+	}
+	chain.supplyErrDenom = ""
 }
 
 func TestIndexerTaskRewardAndReportExclusion(t *testing.T) {

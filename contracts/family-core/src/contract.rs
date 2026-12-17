@@ -876,10 +876,12 @@ fn exec_approve_task(
                     _ => 0,
                 };
                 if step > 0 {
-                    let mut next_due = due.saturating_add(step);
-                    while next_due <= now {
-                        next_due = next_due.saturating_add(step);
-                    }
+                    let next_due = if due >= now {
+                        due.saturating_add(step)
+                    } else {
+                        let steps = ((now - due) / step).saturating_add(1);
+                        due.saturating_add(steps.saturating_mul(step))
+                    };
                     task.due_ts = Some(next_due);
                 }
             }
@@ -2767,11 +2769,59 @@ mod tests {
         )
         .unwrap();
         let w_reopened: Task =
-            from_json(query(deps.as_ref(), env, QueryMsg::Task { task_id: 2 }).unwrap()).unwrap();
+            from_json(query(deps.as_ref(), env.clone(), QueryMsg::Task { task_id: 2 }).unwrap())
+                .unwrap();
         assert_eq!(w_reopened.status, TaskStatus::InProgress);
-        assert_eq!(w_reopened.assignee, Some(child));
+        assert_eq!(w_reopened.assignee, Some(child.clone()));
         assert_eq!(w_reopened.round, 2);
         assert_eq!(w_reopened.due_ts, Some(weekly_due + SECONDS_PER_WEEK));
+
+        // Severely overdue due_ts (500 days behind now) shifts in O(1) to the first slot strictly > now.
+        let old_due = env.block.time.seconds();
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Давно просроченная ежедневная".to_string(),
+                description: "O(1) shift".to_string(),
+                reward_denom: Some("ubonus".to_string()),
+                reward_amount: Some(Uint128::new(5)),
+                reward_ubonus: None,
+                assignee: Some(child.to_string()),
+                due_ts: Some(old_due),
+                recurrence: TaskRecurrence::Daily,
+            },
+        )
+        .unwrap();
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&child, &[]),
+            ExecuteMsg::SubmitTask {
+                task_id: 3,
+                note: Some("Готово".to_string()),
+            },
+        )
+        .unwrap();
+        let jump_now = old_due + 500 * SECONDS_PER_DAY + 123;
+        env.block.time = Timestamp::from_seconds(jump_now);
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::ApproveTask {
+                task_id: 3,
+                expected_round: Some(1),
+            },
+        )
+        .unwrap();
+        let overdue_reopened: Task =
+            from_json(query(deps.as_ref(), env, QueryMsg::Task { task_id: 3 }).unwrap()).unwrap();
+        assert_eq!(
+            overdue_reopened.due_ts,
+            Some(old_due + 501 * SECONDS_PER_DAY)
+        );
     }
 
     #[test]
