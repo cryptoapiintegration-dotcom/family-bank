@@ -162,6 +162,8 @@ class CDPClient {
 }
 
 async function loginAdmin(cdp) {
+  await cdp.waitForSelector('[data-testid="auth-tab-login"]');
+  await cdp.click('[data-testid="auth-tab-login"]');
   await cdp.waitForSelector('[data-testid="auth-login-input"]');
   await cdp.fill('[data-testid="auth-login-input"]', ADMIN_LOGIN);
   await cdp.fill('[data-testid="auth-password-input"]', ADMIN_PASSWORD);
