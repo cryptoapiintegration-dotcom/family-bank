@@ -127,6 +127,41 @@
         </div>
 
         <div class="topbar-controls">
+          <div class="topbar-qr-btns" aria-label="Быстрые операции по QR-коду">
+            <button
+              type="button"
+              class="btn btn-sm btn-outline topbar-qr-btn"
+              data-action="open-qr-receive"
+              data-testid="topbar-qr-receive"
+              title="Получить перевод по QR-коду или платёжной ссылке"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+                <path d="M14 14h3v3h-3z"></path>
+                <path d="M20 14v7h-6"></path>
+              </svg>
+              <span>Мой QR</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-outline topbar-qr-btn"
+              data-action="open-qr-scan"
+              data-testid="topbar-qr-scan"
+              title="Сканировать QR-код камерой, загрузить фото QR или вставить ссылку"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+                <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+                <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+                <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+                <line x1="4" y1="12" x2="20" y2="12"></line>
+              </svg>
+              <span>Скан QR</span>
+            </button>
+          </div>
+
           <div class="session-pill" id="session-user-badge" data-testid="session-user-badge">
             <span class="avatar-sm" id="active-avatar" style="background:#2563eb;">АС</span>
             <div class="session-pill-info">
