@@ -94,6 +94,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/txs/expense", s.requireAuth(s.handleExpense))
 	s.mux.HandleFunc("PUT /api/v1/txs/{tx_hash}/{msg_index}/annotation", s.requireAuth(s.handleUpsertAnnotation))
 	s.mux.HandleFunc("PUT /api/v1/txs/{tx_hash}/{msg_index}/{event_index}/annotation", s.requireAuth(s.handleUpsertAnnotation))
+	s.mux.HandleFunc("GET /api/v1/pay/resolve", s.requireAuth(s.handlePayResolve))
 	s.mux.HandleFunc("GET /api/v1/categories", s.requireAuth(s.handleListCategories))
 	s.mux.HandleFunc("POST /api/v1/categories", s.requireParent(s.handleCreateCategory))
 	s.mux.HandleFunc("GET /api/v1/reports", s.requireAuth(s.handleReports))
