@@ -2139,6 +2139,10 @@
           await api('/api/v1/auth/logout', { method: 'POST' });
           state.dashboard = null;
           state.authError = '';
+          state.taskFilter = 'all';
+          state.taskChildFilter = '';
+          state.txFilterKind = 'all';
+          state.txSearch = '';
           await loadAuthAndRoute();
         } else if (action === 'copy-active-address') {
           if (state.dashboard?.user?.wallet_addr) await copyText(state.dashboard.user.wallet_addr);

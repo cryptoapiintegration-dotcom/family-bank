@@ -97,6 +97,15 @@ class CDPClient {
     }
     throw new Error(`Timeout waiting for selector: ${selector}`);
   }
+  async waitForGone(selector, timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const found = await this.evalVal(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+      if (!found) return;
+      await sleep(150);
+    }
+    throw new Error(`Timeout waiting for selector to disappear: ${selector}`);
+  }
   async click(selector) {
     await this.waitForSelector(selector);
     const ok = await this.evalVal(`(() => {
@@ -335,7 +344,7 @@ async function main() {
     await cdp.waitForSelector('[data-testid="reject-task-modal"]');
     await cdp.fill('[data-testid="task-reject-reason-input"]', 'Убери ещё карандаши в пенал');
     await cdp.click('[data-testid="task-reject-confirm-btn"]');
-    await sleep(1000);
+    await cdp.waitForGone('[data-testid="reject-task-modal"]');
 
     console.log('[5/8] Child sees reject reason and resubmits...');
     await logout(cdp);
@@ -353,7 +362,7 @@ async function main() {
     await cdp.waitForSelector('[data-testid="submit-task-modal"]');
     await cdp.fill('[data-testid="task-submit-note-input"]', 'Карандаши в пенале, всё идеально!');
     await cdp.click('[data-testid="task-submit-confirm-btn"]');
-    await sleep(1000);
+    await cdp.waitForGone('[data-testid="submit-task-modal"]');
 
     console.log('[6/8] Parent approves both bonus and USD tasks and verifies on-chain balances...');
     await logout(cdp);
@@ -369,9 +378,9 @@ async function main() {
     const adminUsdBefore = Number((adminBefore.balances || {}).uusd || 0);
 
     await cdp.click(`[data-testid="task-approve-btn-${bonusTask.task_id}"]`);
-    await sleep(1500);
+    await cdp.waitForGone(`[data-testid="task-approve-btn-${bonusTask.task_id}"]`);
     await cdp.click(`[data-testid="task-approve-btn-${usdTask.task_id}"]`);
-    await sleep(1500);
+    await cdp.waitForGone(`[data-testid="task-approve-btn-${usdTask.task_id}"]`);
 
     const dashAfterApprove = await cdp.fetchDashboard();
     const childAfter = dashAfterApprove.members.find((m) => m.id === childId);
