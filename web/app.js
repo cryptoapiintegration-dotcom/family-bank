@@ -27,6 +27,9 @@
     selectedKidId: '',
     selectedVaultId: null,
     busyText: '',
+    memberIbanDenom: {},
+    transferResolveSeq: 0,
+    transferResolved: null,
   };
 
   const SCREEN_META = {
@@ -173,6 +176,132 @@
     return `${n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ★`;
   }
 
+  function currencyMeta(denom) {
+    const d = String(denom || 'urub').toLowerCase().trim();
+    if (d === 'urub') return { denom: 'urub', code: 'RUB', symbol: '₽', decimals: 2, label: 'RUB' };
+    if (d === 'ubonus') return { denom: 'ubonus', code: 'BONUS', symbol: '★', decimals: 0, label: 'BONUS' };
+    if (d === 'uusd') return { denom: 'uusd', code: 'USD', symbol: '$', decimals: 2, label: 'USD' };
+    if (d === 'ueur') return { denom: 'ueur', code: 'EUR', symbol: '€', decimals: 2, label: 'EUR' };
+    const base = d.startsWith('u') && d.length >= 4 ? d.slice(1).toUpperCase() : d.toUpperCase();
+    const code = base.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'ACC';
+    return { denom: d, code, symbol: code, decimals: 2, label: code };
+  }
+
+  function parseAmountForDenom(raw, denom) {
+    const meta = currencyMeta(denom);
+    const s = String(raw || '').trim().replace(/\s+/g, '').replace(',', '.');
+    if (meta.decimals === 0) {
+      if (!/^\d+$/.test(s)) return null;
+      const v = Number(s);
+      if (!Number.isSafeInteger(v) || v <= 0) return null;
+      return v;
+    }
+    return parseRubToUrub(s);
+  }
+
+  function normalizeIban(raw) {
+    return String(raw || '')
+      .replace(/[\s-]+/g, '')
+      .toUpperCase();
+  }
+
+  function formatIban(raw) {
+    const norm = normalizeIban(raw);
+    if (!norm) return '';
+    const groups = [];
+    for (let i = 0; i < norm.length; i += 4) {
+      groups.push(norm.slice(i, i + 4));
+    }
+    return groups.join(' ');
+  }
+
+  function ibanMod97(str) {
+    let rem = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code >= 48 && code <= 57) {
+        rem = (rem * 10 + (code - 48)) % 97;
+      } else if (code >= 65 && code <= 90) {
+        rem = (rem * 100 + (code - 55)) % 97;
+      } else {
+        return -1;
+      }
+    }
+    return rem;
+  }
+
+  function validateIban(raw) {
+    const norm = normalizeIban(raw);
+    if (!norm) {
+      return { valid: false, normalized: '', formatted: '', errorCode: 'empty', error: 'Введите номер IBAN' };
+    }
+    if (norm.length !== 24) {
+      return {
+        valid: false,
+        normalized: norm,
+        formatted: formatIban(norm),
+        errorCode: 'format',
+        error: `Неверная длина IBAN: требуется 24 символа (введено ${norm.length})`,
+      };
+    }
+    if (!/^FB[0-9]{2}FMBK[A-Z][A-Z0-9]{3}[0-9]{12}$/.test(norm)) {
+      return {
+        valid: false,
+        normalized: norm,
+        formatted: formatIban(norm),
+        errorCode: 'format',
+        error: 'Неверный формат семейного IBAN (ожидается FBkk FMBK CCCC DDDD DDDD DDDD)',
+      };
+    }
+    const kk = parseInt(norm.slice(2, 4), 10);
+    if (kk < 2 || kk > 98) {
+      return {
+        valid: false,
+        normalized: norm,
+        formatted: formatIban(norm),
+        errorCode: 'format',
+        error: 'Контрольные цифры IBAN должны быть в диапазоне 02..98',
+      };
+    }
+    const rem = ibanMod97(norm.slice(4) + norm.slice(0, 4));
+    if (rem !== 1) {
+      return {
+        valid: false,
+        normalized: norm,
+        formatted: formatIban(norm),
+        errorCode: 'checksum',
+        error: 'Неверная контрольная сумма IBAN (ISO 13616 mod-97). Проверьте введённый номер.',
+      };
+    }
+    return { valid: true, normalized: norm, formatted: formatIban(norm), error: '' };
+  }
+
+  function memberDenomList(member) {
+    const ibans = member && member.ibans ? member.ibans : {};
+    const keys = Object.keys(ibans);
+    if (!keys.length) return ['urub'];
+    const ordered = [];
+    if (ibans.urub) ordered.push('urub');
+    if (ibans.ubonus) ordered.push('ubonus');
+    for (const k of keys.sort()) {
+      if (k !== 'urub' && k !== 'ubonus') ordered.push(k);
+    }
+    return ordered;
+  }
+
+  function selectedMemberIban(member) {
+    const denoms = memberDenomList(member);
+    const chosen = state.memberIbanDenom[member.id];
+    const denom = chosen && denoms.includes(chosen) ? chosen : denoms[0];
+    const raw = (member.ibans && member.ibans[denom]) || member.iban || '';
+    return {
+      denom,
+      denoms,
+      iban: raw,
+      formatted: raw ? formatIban(raw) : '—',
+    };
+  }
+
   function shortAddr(addr) {
     if (!addr || addr.length < 18) return addr || '—';
     return `${addr.slice(0, 11)}…${addr.slice(-6)}`;
@@ -241,12 +370,37 @@
   }
 
   async function copyText(text, label = 'Адрес скопирован') {
+    const val = String(text || '');
+    if (!val) return;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
-      showToast(label);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(val);
+        copied = true;
+      }
     } catch (_) {
-      showToast(`${label}: ${text}`);
+      copied = false;
     }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = val;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, val.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (_) {
+        copied = false;
+      }
+    }
+    showToast(copied ? label : `${label}: ${val}`);
   }
 
   function openModal(html) {
@@ -674,7 +828,7 @@
     return `
       <div class="role-banner ${u.role === 'admin' ? 'admin-mode' : u.role === 'child' ? 'child-mode' : ''}">
         <span class="role-banner-badge">${roleLabel(u.role)}</span>
-        <span>Активный кошелёк: <strong class="mono">${esc(shortAddr(u.wallet_addr))}</strong> • Ваш баланс: <strong class="num">${formatUrub(me.rub_balance_urub)}</strong>${u.role === 'child' ? ` • Бонусы: <strong class="num">${formatUbonus(me.bonus_balance_ubonus)}</strong>` : ''}</span>
+        <span class="role-banner-text">Активный кошелёк: <strong class="mono">${esc(shortAddr(u.wallet_addr))}</strong>${me.iban_formatted ? ` • IBAN: <strong class="mono" data-testid="active-profile-iban">${esc(me.iban_formatted)}</strong> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-iban" data-iban="${esc(me.iban_formatted)}" data-testid="copy-active-iban">Копировать IBAN</button>` : ''} • Ваш баланс: <strong class="num">${formatUrub(me.rub_balance_urub)}</strong>${u.role === 'child' ? ` • Бонусы: <strong class="num">${formatUbonus(me.bonus_balance_ubonus)}</strong>` : ''}</span>
       </div>
 
       ${cbPanel}
@@ -729,18 +883,37 @@
         </div>
         <div class="members-grid">
           ${members
-            .map(
-              (m) => `
+            .map((m) => {
+              const ib = selectedMemberIban(m);
+              return `
             <div class="member-card ${m.id === u.id ? 'active-profile' : ''}" data-testid="member-card-${esc(m.id)}">
               <div class="member-top">
                 <span class="avatar-lg" style="background:${esc(m.accent_color || '#2563eb')};">${esc(m.avatar_key || 'СБ')}</span>
-                <div>
+                <div style="min-width:0;">
                   <div class="member-name">${esc(m.display_name)} <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span></div>
                   <div class="member-sub mono">${esc(shortAddr(m.wallet_addr))}</div>
                 </div>
               </div>
               <div class="member-balance-label">Текущий баланс</div>
               <div class="member-balance-val num" data-testid="member-balance-${esc(m.id)}">${formatUrub(m.rub_balance_urub)}</div>
+              <div class="iban-box">
+                <div class="iban-box-head">
+                  <span class="iban-box-label">IBAN (${esc(currencyMeta(ib.denom).code)})</span>
+                  ${
+                    ib.denoms.length > 1
+                      ? `<div class="iban-denom-tabs">
+                          ${ib.denoms
+                            .map(
+                              (dn) => `<button type="button" class="iban-denom-btn ${dn === ib.denom ? 'active' : ''}" data-action="select-member-iban-denom" data-member-id="${esc(m.id)}" data-denom="${esc(dn)}" data-testid="member-iban-denom-${esc(m.id)}-${esc(dn)}">${esc(currencyMeta(dn).code)}</button>`
+                            )
+                            .join('')}
+                        </div>`
+                      : ''
+                  }
+                </div>
+                <div class="iban-code mono" data-testid="member-iban-${esc(m.id)}">${esc(ib.formatted)}</div>
+                <button type="button" class="btn btn-outline btn-xs iban-copy-btn" data-action="copy-iban" data-iban="${esc(ib.formatted)}" data-testid="copy-iban-${esc(m.id)}">Копировать IBAN</button>
+              </div>
               <div class="member-stats">
                 ${CURRENCY_ORDER.filter((dKey) => dKey !== 'urub' && (getIssuedCurrencyMap()[dKey] || (m.balances && m.balances[dKey]))).map((dKey) => {
                   const meta = CURRENCY_META[dKey];
@@ -750,8 +923,8 @@
                 ${!getIssuedCurrencyMap().ubonus && !(m.balances && m.balances.ubonus) ? `<div class="member-stat-row"><span>Бонусы:</span><strong class="num">${formatUbonus(m.bonus_balance_ubonus)}</strong></div>` : ''}
                 ${m.role === 'child' && m.daily_limit_urub > 0 ? `<div class="member-stat-row"><span>Лимит в день:</span><strong class="num">${formatUrub(m.daily_limit_urub)}</strong></div>` : ''}
               </div>
-            </div>`
-            )
+            </div>`;
+            })
             .join('')}
         </div>
       </div>
@@ -1054,12 +1227,13 @@
         <div class="card-header"><div class="card-title">Члены семьи и кошельки FirmaChain</div></div>
         <div class="family-member-list">
           ${members
-            .map(
-              (m) => `
+            .map((m) => {
+              const ib = selectedMemberIban(m);
+              return `
             <div class="family-member-row" data-testid="family-member-row-${esc(m.id)}">
-              <div style="display:flex;align-items:center;gap:12px;">
+              <div style="display:flex;align-items:center;gap:12px;min-width:0;">
                 <span class="avatar-sm" style="background:${esc(m.accent_color || '#2563eb')};">${esc(m.avatar_key || 'СБ')}</span>
-                <div>
+                <div style="min-width:0;">
                   <div><strong>${esc(m.display_name)}</strong> <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span></div>
                   <div style="font-size:12px;color:var(--text-muted);">
                     ${[m.has_password ? 'Пароль' : '', m.has_google ? 'Google OAuth' : '', m.has_pin ? 'Детский PIN' : ''].filter(Boolean).join(' • ') || '—'}
@@ -1067,9 +1241,31 @@
                   </div>
                 </div>
               </div>
-              <div class="addr-box">
-                <span class="addr-text mono" data-testid="member-address-${esc(m.id)}">${esc(shortAddr(m.wallet_addr))}</span>
-                <button type="button" class="btn btn-ghost btn-sm" data-action="copy-addr" data-addr="${esc(m.wallet_addr)}" data-testid="copy-addr-${esc(m.id)}">Копировать</button>
+              <div class="family-accounts-col">
+                <div class="addr-box">
+                  <span class="addr-text mono" data-testid="member-address-${esc(m.id)}">${esc(shortAddr(m.wallet_addr))}</span>
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="copy-addr" data-addr="${esc(m.wallet_addr)}" data-testid="copy-addr-${esc(m.id)}">Копировать</button>
+                </div>
+                <div class="iban-inline-box">
+                  <div class="iban-box-head">
+                    <span class="iban-box-label">IBAN (${esc(currencyMeta(ib.denom).code)})</span>
+                    ${
+                      ib.denoms.length > 1
+                        ? `<div class="iban-denom-tabs">
+                            ${ib.denoms
+                              .map(
+                                (dn) => `<button type="button" class="iban-denom-btn ${dn === ib.denom ? 'active' : ''}" data-action="select-member-iban-denom" data-member-id="${esc(m.id)}" data-denom="${esc(dn)}">${esc(currencyMeta(dn).code)}</button>`
+                              )
+                              .join('')}
+                          </div>`
+                        : ''
+                    }
+                  </div>
+                  <div class="iban-inline-row">
+                    <span class="iban-code mono" data-testid="member-iban-${esc(m.id)}">${esc(ib.formatted)}</span>
+                    <button type="button" class="btn btn-ghost btn-sm" data-action="copy-iban" data-iban="${esc(ib.formatted)}" data-testid="copy-iban-${esc(m.id)}">Копировать IBAN</button>
+                  </div>
+                </div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
                 ${
@@ -1079,8 +1275,8 @@
                     : `<span class="num" style="font-weight:700;">${formatUrub(m.rub_balance_urub)}</span>`
                 }
               </div>
-            </div>`
-            )
+            </div>`;
+            })
             .join('')}
         </div>
       </div>
@@ -1713,6 +1909,11 @@
             inp.value = btn.dataset.reason || '';
             inp.focus();
           }
+        } else if (action === 'copy-iban') {
+          await copyText(btn.dataset.iban, 'IBAN скопирован');
+        } else if (action === 'select-member-iban-denom') {
+          state.memberIbanDenom[btn.dataset.memberId] = btn.dataset.denom;
+          renderScreen();
         } else if (action === 'close-modal') {
           closeModal();
         } else if (action === 'open-transfer') {
@@ -1829,6 +2030,10 @@
           el.dataset.comment || '',
           Number(el.dataset.version)
         );
+      } else if (el.dataset.testid === 'transfer-to-select') {
+        handleTransferSelectChange(el.value);
+      } else if (el.dataset.testid === 'transfer-denom-select') {
+        handleTransferDenomChange(el.value);
       }
     });
 
@@ -1846,6 +2051,8 @@
         const out = num > 0 ? Math.floor(amt / den) * num : 0;
         const prev = document.getElementById('convert-rub-preview');
         if (prev) prev.textContent = formatAmount(out, denom);
+      } else if (el.dataset.testid === 'transfer-iban-input') {
+        handleTransferIbanInput(el);
       }
     });
 
@@ -1973,19 +2180,51 @@
           renderChrome();
           renderScreen();
         } else if (form.id === 'form-transfer') {
-          const denom = fd.get('denom') || 'urub';
-          const amt = parseCurrencyAmount(fd.get('amount'), denom);
-          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
-          await api('/api/v1/txs/transfer', {
-            method: 'POST',
-            body: {
-              to_user_id: fd.get('to_user_id'),
-              denom,
-              amount: amt,
-              amount_urub: denom === 'urub' ? amt : 0,
-              comment: fd.get('comment') || '',
-            },
-          });
+          const ibanRaw = String(fd.get('to_iban') || '').trim();
+          const toUserId = String(fd.get('to_user_id') || '').trim();
+          let denom = String(fd.get('denom') || 'urub');
+          let amt = 0;
+          if (ibanRaw) {
+            const v = validateIban(ibanRaw);
+            if (!v.valid) {
+              setTransferIbanFeedback({ error: v.error, resolved: null, disableSubmit: true });
+              return;
+            }
+            const resolved = state.transferResolved && state.transferResolved.iban === v.normalized ? state.transferResolved : null;
+            denom = resolved ? resolved.denom : denom;
+            if (resolved && resolved.user_id === state.dashboard?.user?.id) {
+              setTransferIbanFeedback({ error: 'Нельзя перевести средства на собственный счёт', resolved: null, disableSubmit: true });
+              return;
+            }
+            amt = parseAmountForDenom(fd.get('amount'), denom);
+            if (!amt || amt <= 0) {
+              throw new Error(currencyMeta(denom).decimals === 0 ? 'Введите целое число бонусов больше 0' : 'Введите корректную сумму');
+            }
+            await api('/api/v1/txs/transfer', {
+              method: 'POST',
+              body: {
+                to_iban: v.normalized,
+                denom,
+                amount: amt,
+                amount_raw: amt,
+                comment: fd.get('comment') || '',
+              },
+            });
+          } else {
+            if (!toUserId) throw new Error('Выберите получателя или введите IBAN');
+            amt = parseCurrencyAmount(fd.get('amount'), denom);
+            if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+            await api('/api/v1/txs/transfer', {
+              method: 'POST',
+              body: {
+                to_user_id: toUserId,
+                denom,
+                amount: amt,
+                amount_urub: denom === 'urub' ? amt : 0,
+                comment: fd.get('comment') || '',
+              },
+            });
+          }
           closeModal();
           showToast(`Перевод ${formatAmount(amt, denom)} выполнен`);
           await refreshDashboard();
@@ -2199,16 +2438,187 @@
     }
   }
 
+  function updateTransferAmountCurrency(denom) {
+    const meta = currencyMeta(denom || 'urub');
+    const lbl = document.getElementById('transfer-amount-label');
+    const inp = document.querySelector('[data-testid="transfer-amount-input"]');
+    if (lbl) {
+      lbl.textContent = meta.decimals === 0 ? `Сумма, ${meta.symbol} (целое число)` : `Сумма, ${meta.symbol} (${meta.code})`;
+    }
+    if (inp) {
+      inp.placeholder = meta.decimals === 0 ? '50' : '1500.00';
+    }
+  }
+
+  function setTransferIbanFeedback({ error = '', resolved = null, disableSubmit = false }) {
+    const errEl = document.querySelector('[data-testid="transfer-iban-error"]');
+    const resEl = document.querySelector('[data-testid="transfer-iban-resolved"]');
+    const subBtn = document.querySelector('[data-testid="transfer-submit-btn"]');
+    if (errEl) {
+      errEl.textContent = error;
+      errEl.hidden = !error;
+    }
+    if (resEl) {
+      if (resolved) {
+        const meta = currencyMeta(resolved.denom);
+        resEl.textContent = `${resolved.display_name} • Счёт ${meta.code} (${meta.symbol})`;
+        resEl.hidden = false;
+      } else {
+        resEl.textContent = '';
+        resEl.hidden = true;
+      }
+    }
+    if (subBtn) {
+      subBtn.disabled = Boolean(disableSubmit);
+    }
+    updateTransferAmountCurrency(
+      resolved ? resolved.denom : (document.querySelector('[data-testid="transfer-denom-select"]')?.value || 'urub')
+    );
+  }
+
+  function lookupLocalIban(normIban) {
+    const members = state.dashboard?.members || [];
+    for (const m of members) {
+      const ibans = m.ibans || {};
+      for (const [denom, val] of Object.entries(ibans)) {
+        if (val === normIban) {
+          return {
+            iban: normIban,
+            iban_formatted: formatIban(normIban),
+            user_id: m.id,
+            display_name: m.display_name,
+            role: m.role,
+            wallet_addr: m.wallet_addr,
+            denom,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  function applyResolvedIban(resolved) {
+    state.transferResolved = resolved;
+    const sel = document.querySelector('[data-testid="transfer-to-select"]');
+    if (sel && resolved) {
+      const hasOpt = Array.from(sel.options).some((o) => o.value === resolved.user_id);
+      sel.value = hasOpt ? resolved.user_id : '';
+    }
+    const denomSel = document.querySelector('[data-testid="transfer-denom-select"]');
+    if (denomSel && resolved && resolved.denom) {
+      const hasDenom = Array.from(denomSel.options).some((o) => o.value === resolved.denom);
+      if (hasDenom) denomSel.value = resolved.denom;
+    }
+    if (resolved && resolved.user_id === state.dashboard?.user?.id) {
+      setTransferIbanFeedback({
+        error: 'Нельзя перевести средства на собственный счёт',
+        resolved,
+        disableSubmit: true,
+      });
+      return;
+    }
+    setTransferIbanFeedback({ error: '', resolved, disableSubmit: false });
+  }
+
+  async function resolveTransferIbanAsync(normIban) {
+    const seq = ++state.transferResolveSeq;
+    const localHit = lookupLocalIban(normIban);
+    if (localHit) {
+      applyResolvedIban(localHit);
+    }
+    try {
+      const res = await api(`/api/v1/iban/resolve?iban=${encodeURIComponent(normIban)}`);
+      if (seq !== state.transferResolveSeq) return;
+      applyResolvedIban(res);
+    } catch (err) {
+      if (seq !== state.transferResolveSeq) return;
+      state.transferResolved = null;
+      setTransferIbanFeedback({
+        error: err.message || 'Счёт с указанным IBAN не найден',
+        resolved: null,
+        disableSubmit: true,
+      });
+    }
+  }
+
+  function handleTransferIbanInput(inputEl) {
+    const formatted = formatIban(inputEl.value);
+    if (inputEl.value !== formatted) {
+      inputEl.value = formatted;
+    }
+    const norm = normalizeIban(formatted);
+    if (!norm) {
+      state.transferResolveSeq++;
+      state.transferResolved = null;
+      const sel = document.querySelector('[data-testid="transfer-to-select"]');
+      const hasSel = Boolean(sel && sel.value);
+      setTransferIbanFeedback({ error: '', resolved: null, disableSubmit: !hasSel });
+      return;
+    }
+    const v = validateIban(norm);
+    if (!v.valid) {
+      state.transferResolveSeq++;
+      state.transferResolved = null;
+      setTransferIbanFeedback({ error: v.error, resolved: null, disableSubmit: true });
+      return;
+    }
+    resolveTransferIbanAsync(v.normalized);
+  }
+
+  function handleTransferSelectChange(userId) {
+    const inp = document.querySelector('[data-testid="transfer-iban-input"]');
+    if (!userId) {
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      state.transferResolveSeq++;
+      state.transferResolved = null;
+      setTransferIbanFeedback({ error: '', resolved: null, disableSubmit: true });
+      return;
+    }
+    const denomSel = document.querySelector('[data-testid="transfer-denom-select"]');
+    const denom = (denomSel && denomSel.value) || 'urub';
+    const member = (state.dashboard?.members || []).find((m) => m.id === userId);
+    const iban = member ? ((member.ibans && member.ibans[denom]) || member.iban) : '';
+    if (iban && inp) {
+      inp.value = formatIban(iban);
+      handleTransferIbanInput(inp);
+    }
+  }
+
+  function handleTransferDenomChange(denom) {
+    const sel = document.querySelector('[data-testid="transfer-to-select"]');
+    const inp = document.querySelector('[data-testid="transfer-iban-input"]');
+    const userId = (sel && sel.value) || (state.transferResolved && state.transferResolved.user_id) || '';
+    if (userId) {
+      const member = (state.dashboard?.members || []).find((m) => m.id === userId);
+      const iban = member && member.ibans && member.ibans[denom];
+      if (iban && inp) {
+        inp.value = formatIban(iban);
+        handleTransferIbanInput(inp);
+        return;
+      }
+    }
+    updateTransferAmountCurrency(denom);
+  }
+
   function openTransferModal() {
     const others = (state.dashboard?.members || []).filter((m) => m.id !== state.dashboard.user.id);
     const denoms = getAvailableDenoms(true);
+    const first = others[0] || null;
+    const initialDenom = denoms[0] || 'urub';
+    const initialIban = first ? formatIban((first.ibans && first.ibans[initialDenom]) || first.iban || '') : '';
+    state.transferResolveSeq++;
+    state.transferResolved = null;
     openModal(`
-      <h3 style="margin-top:0;">Перевод члену семьи</h3>
-      <form id="form-transfer">
+      <h3 style="margin-top:0;">Перевод по IBAN или члену семьи</h3>
+      <form id="form-transfer" novalidate>
         <div class="form-field">
-          <label>Получатель</label>
-          <select class="form-input" name="to_user_id" data-testid="transfer-to-select" required>
-            ${others.map((m) => `<option value="${esc(m.id)}">${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
+          <label>Получатель из семьи (быстрый выбор)</label>
+          <select class="form-input" name="to_user_id" data-testid="transfer-to-select">
+            <option value="">Ввести IBAN вручную…</option>
+            ${others.map((m, idx) => `<option value="${esc(m.id)}" ${idx === 0 ? 'selected' : ''}>${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
           </select>
         </div>
         <div class="form-field">
@@ -2218,7 +2628,13 @@
           </select>
         </div>
         <div class="form-field">
-          <label>Сумма</label>
+          <label>IBAN счёта получателя (ISO 13616 / mod-97)</label>
+          <input class="form-input mono" name="to_iban" value="${esc(initialIban)}" placeholder="FB93 FMBK RUB0 7285 8072 4102" autocomplete="off" spellcheck="false" data-testid="transfer-iban-input" />
+          <div class="iban-feedback iban-feedback-ok" data-testid="transfer-iban-resolved" hidden></div>
+          <div class="iban-feedback iban-feedback-err" data-testid="transfer-iban-error" hidden></div>
+        </div>
+        <div class="form-field">
+          <label id="transfer-amount-label">Сумма, ₽ (RUB)</label>
           <input class="form-input num" name="amount" placeholder="1500.00" data-testid="transfer-amount-input" required />
         </div>
         <div class="form-field">
@@ -2231,6 +2647,12 @@
         </div>
       </form>
     `);
+    const ibanInput = document.querySelector('[data-testid="transfer-iban-input"]');
+    if (ibanInput && initialIban) {
+      handleTransferIbanInput(ibanInput);
+    } else {
+      setTransferIbanFeedback({ error: '', resolved: null, disableSubmit: !first });
+    }
   }
 
   function openExpenseModal() {
