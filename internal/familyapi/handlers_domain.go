@@ -1053,6 +1053,102 @@ func (s *Server) handleResolveIBAN(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resolved)
 }
 
+func (s *Server) handlePayResolve(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	parsed, perr := ParsePaymentURL(rawURL)
+	if perr != nil {
+		writeJSON(w, http.StatusBadRequest, perr)
+		return
+	}
+
+	users, err := s.store.ListUsers(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list users: "+err.Error())
+		return
+	}
+
+	var matchedUser *User
+	var recipientAddr string
+	var recipientIBAN string
+
+	if parsed.RecipientType == "bech32" {
+		recipientAddr = parsed.To
+		for i := range users {
+			if strings.EqualFold(users[i].WalletAddr, parsed.To) {
+				uCopy := users[i]
+				matchedUser = &uCopy
+				break
+			}
+		}
+		if iban, derr := DeriveFamilyIBAN(recipientAddr, parsed.Currency.Denom); derr == nil {
+			recipientIBAN = iban
+		}
+	} else {
+		recipientIBAN = parsed.To
+		for i := range users {
+			derived, derr := DeriveFamilyIBAN(users[i].WalletAddr, parsed.Currency.Denom)
+			if derr == nil && derived == parsed.To {
+				uCopy := users[i]
+				matchedUser = &uCopy
+				recipientAddr = uCopy.WalletAddr
+				break
+			}
+		}
+		if matchedUser == nil {
+			writeJSON(w, http.StatusBadRequest, newPayErr("recipient_not_found", "семейный IBAN не найден среди счетов участников семьи"))
+			return
+		}
+	}
+
+	isExternal := matchedUser == nil
+	isSelf := recipientAddr != "" && strings.EqualFold(recipientAddr, cur.WalletAddr)
+
+	bals, err := s.chain.Balances(ctx, cur.WalletAddr)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "chain balances: "+err.Error())
+		return
+	}
+	senderBal := bals[parsed.Currency.Denom]
+
+	origin := ""
+	if r.Host != "" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		origin = scheme + "://" + r.Host
+	}
+	webURL, customURI, _ := BuildPaymentURL(origin, BuildPayURLRequest{
+		To:       parsed.To,
+		Currency: parsed.Currency.Code,
+		Amount:   parsed.Amount,
+		Memo:     parsed.Memo,
+	})
+
+	resp := map[string]any{
+		"version":                  parsed.Version,
+		"to":                       parsed.To,
+		"recipient_type":           parsed.RecipientType,
+		"recipient_addr":           recipientAddr,
+		"recipient_iban":           recipientIBAN,
+		"recipient_iban_formatted": FormatIBANGroups(recipientIBAN),
+		"recipient_member":         matchedUser,
+		"is_external":              isExternal,
+		"is_self":                  isSelf,
+		"currency":                 parsed.Currency,
+		"has_amount":               parsed.HasAmount,
+		"amount":                   parsed.Amount,
+		"amount_raw":               parsed.AmountRaw,
+		"memo":                     parsed.Memo,
+		"sender_balance_raw":       senderBal,
+		"canonical_url":            webURL,
+		"custom_uri":               customURI,
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
@@ -1061,6 +1157,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		ToAddr     string `json:"to_addr"`
 		ToIBAN     string `json:"to_iban"`
 		Denom      string `json:"denom"`
+		Currency   string `json:"currency"`
 		AmountUrub int64  `json:"amount_urub"`
 		Amount     int64  `json:"amount"`
 		AmountRaw  int64  `json:"amount_raw"`
@@ -1083,16 +1180,27 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reqDenom := strings.TrimSpace(req.Denom)
-	if reqDenom != "" {
-		if preset, ok := LookupCurrencyPreset(reqDenom); ok {
+	rawCurInput := strings.TrimSpace(req.Denom)
+	if rawCurInput == "" {
+		rawCurInput = strings.TrimSpace(req.Currency)
+	}
+	reqDenom := ""
+	if rawCurInput != "" {
+		if preset, ok := LookupCurrencyPreset(rawCurInput); ok {
 			reqDenom = preset.Denom
+		} else if meta, perr := ResolveCurrency(rawCurInput); perr == nil {
+			reqDenom = meta.Denom
 		} else {
-			reqDenom = strings.ToLower(reqDenom)
+			writeJSON(w, http.StatusBadRequest, perr)
+			return
 		}
 	}
 	denom := reqDenom
 	dest := strings.TrimSpace(req.ToAddr)
+	if dest != "" && !ValidateFirmaAddress(dest) {
+		writeError(w, http.StatusBadRequest, "некорректный адрес получателя firma1...")
+		return
+	}
 	resolvedIBAN := ""
 
 	if strings.TrimSpace(req.ToIBAN) != "" {
@@ -1138,8 +1246,14 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "укажите корректного получателя")
 		return
 	}
-	if dest == cur.WalletAddr {
+	if strings.EqualFold(dest, cur.WalletAddr) {
 		writeError(w, http.StatusBadRequest, "нельзя перевести средства на собственный счёт")
+		return
+	}
+
+	memo, merr := ValidatePayMemo(req.Comment)
+	if merr != nil {
+		writeJSON(w, http.StatusBadRequest, merr)
 		return
 	}
 
@@ -1153,7 +1267,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		ToAddress:   dest,
 		Amount:      sdk.NewCoins(sdk.NewInt64Coin(denom, amt)),
 	}
-	res, err := s.chain.BroadcastMsgs(ctx, priv, req.Comment, msg)
+	res, err := s.chain.BroadcastMsgs(ctx, priv, memo, msg)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "перевод отклонён узлом: "+err.Error())
 		return
@@ -1165,13 +1279,18 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	if catID == "" {
 		catID = "internal"
 	}
-	if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, catID, strings.TrimSpace(req.Comment), "[]", cur.WalletAddr, 0); annErr != nil {
+	if _, annErr := s.store.UpsertAnnotationEvent(ctx, res.TxHash, 0, 0, catID, memo, "[]", cur.WalletAddr, 0); annErr != nil {
 		log.Printf("transfer: annotation save warning: %v", annErr)
+	}
+	curCode := strings.ToUpper(strings.TrimPrefix(denom, "u"))
+	if meta, perr := ResolveCurrency(denom); perr == nil {
+		curCode = meta.Code
 	}
 	resp := map[string]any{
 		"tx_hash":    res.TxHash,
 		"height":     res.Height,
 		"denom":      denom,
+		"currency":   curCode,
 		"amount":     amt,
 		"amount_raw": amt,
 		"to_addr":    dest,

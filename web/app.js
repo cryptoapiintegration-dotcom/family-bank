@@ -32,7 +32,31 @@
     memberIbanDenom: {},
     transferResolveSeq: 0,
     transferResolved: null,
+
+    qrReceive: {
+      currency: 'RUB',
+      amount: '',
+      memo: '',
+      recipientMode: 'iban',
+    },
+    qrScan: {
+      cameraActive: false,
+      cameraDeniedReason: '',
+      errorMessage: '',
+      pasteValue: '',
+    },
+    qrConfirm: {
+      resolved: null,
+      rawUrl: '',
+      amountInput: '',
+      memoInput: '',
+      errorMessage: '',
+      submitting: false,
+    },
   };
+
+  let activeQrStream = null;
+  let activeQrScanTimer = null;
 
   const SCREEN_META = {
     dashboard: ['Семейные балансы и обзор', 'Общий бюджет семьи, счета родителей и детей, быстрые операции'],
@@ -331,12 +355,63 @@
     };
   }
 
-  function formatDenomAmount(amountRaw, denom) {
-    const d = denom || 'urub';
-    if (d === 'ubonus') return formatUbonus(amountRaw);
-    const meta = DENOM_META[d];
-    if (meta) return formatDecimalCurrency(amountRaw, meta.symbol);
-    return `${amountRaw} ${d}`;
+  function getCurrencyMeta(codeOrDenom) {
+    const qr = window.FamilyBankQR;
+    const raw = String(codeOrDenom || 'RUB').trim();
+    if (qr) {
+      const norm = qr.normalizeCurrency(raw);
+      if (norm && !norm.error) return norm;
+    }
+    const low = raw.toLowerCase();
+    const up = raw.toUpperCase();
+    const list = state.dashboard?.currencies || [];
+    const fromDash = list.find(
+      (c) =>
+        (c.code && c.code.toUpperCase() === up) ||
+        (c.symbol && c.symbol.toUpperCase() === up) ||
+        (c.denom && c.denom.toLowerCase() === low) ||
+        (c.token_id && c.token_id.toLowerCase() === low)
+    );
+    if (fromDash) {
+      const denom = (fromDash.denom || fromDash.token_id || low).toLowerCase();
+      const code = (fromDash.code || fromDash.symbol || currencyMeta(denom).code).toUpperCase();
+      const baseMeta = currencyMeta(denom);
+      return {
+        code,
+        denom,
+        iban_tag: fromDash.iban_tag || (code.length >= 4 ? code.slice(0, 4) : code.padEnd(4, '0')),
+        decimals: typeof fromDash.decimals === 'number' ? fromDash.decimals : typeof fromDash.decimal === 'number' ? fromDash.decimal : baseMeta.decimals,
+        symbol: baseMeta.symbol || code,
+        name: fromDash.name || code,
+      };
+    }
+    return { code: 'RUB', denom: 'urub', iban_tag: 'RUB0', decimals: 2, symbol: '₽', name: 'Семейный рубль' };
+  }
+
+  function formatDenomAmount(amountRaw, codeOrDenom) {
+    const meta = getCurrencyMeta(codeOrDenom);
+    const n = Number(amountRaw || 0);
+    const neg = n < 0;
+    const abs = Math.abs(Math.trunc(n));
+    if (meta.decimals === 0) {
+      return `${neg ? '−' : ''}${abs.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ${meta.symbol}`;
+    }
+    const scale = Math.pow(10, meta.decimals);
+    const whole = Math.floor(abs / scale);
+    const frac = abs % scale;
+    const wholeStr = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return `${neg ? '−' : ''}${wholeStr}.${String(frac).padStart(meta.decimals, '0')} ${meta.symbol}`;
+  }
+
+  function getMemberCurrencyBalanceRaw(member, codeOrDenom) {
+    if (!member) return 0;
+    const meta = getCurrencyMeta(codeOrDenom);
+    if (member.balances && typeof member.balances[meta.denom] === 'number') {
+      return member.balances[meta.denom];
+    }
+    if (meta.denom === 'urub') return Number(member.rub_balance_urub || 0);
+    if (meta.denom === 'ubonus') return Number(member.bonus_balance_ubonus || 0);
+    return 0;
   }
 
   function taskRewardDenom(t) {
@@ -471,25 +546,114 @@
     showToast(copied ? label : `${label}: ${val}`);
   }
 
-  function openModal(html) {
+  function stopQrCameraStream() {
+    if (activeQrScanTimer) {
+      clearInterval(activeQrScanTimer);
+      activeQrScanTimer = null;
+    }
+    if (activeQrStream) {
+      try {
+        activeQrStream.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+      activeQrStream = null;
+    }
+    const vid = document.querySelector('[data-testid="qr-scan-video"]');
+    if (vid && vid.srcObject) {
+      try {
+        vid.srcObject = null;
+      } catch (_) {}
+    }
+    state.qrScan.cameraActive = false;
+  }
+
+  function openModal(html, sizeClass = '') {
+    stopQrCameraStream();
     const bd = document.getElementById('modal-backdrop');
     const body = document.getElementById('modal-body');
+    body.className = sizeClass ? `modal-card ${sizeClass}` : 'modal-card';
     body.innerHTML = html;
     bd.hidden = false;
   }
 
   function closeModal() {
-    document.getElementById('modal-backdrop').hidden = true;
-    document.getElementById('modal-body').innerHTML = '';
+    stopQrCameraStream();
+    const bd = document.getElementById('modal-backdrop');
+    const body = document.getElementById('modal-body');
+    bd.hidden = true;
+    body.className = 'modal-card';
+    body.innerHTML = '';
+  }
+
+  function savePendingPayUrl(rawUrl) {
+    try {
+      const key = window.FamilyBankQR ? window.FamilyBankQR.PENDING_PAY_STORAGE_KEY : 'family_bank_pending_pay_url';
+      sessionStorage.setItem(key, String(rawUrl || ''));
+    } catch (_) {}
+  }
+
+  function readPendingPayUrl() {
+    try {
+      const key = window.FamilyBankQR ? window.FamilyBankQR.PENDING_PAY_STORAGE_KEY : 'family_bank_pending_pay_url';
+      return sessionStorage.getItem(key) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function clearPendingPayUrl() {
+    try {
+      const key = window.FamilyBankQR ? window.FamilyBankQR.PENDING_PAY_STORAGE_KEY : 'family_bank_pending_pay_url';
+      sessionStorage.removeItem(key);
+    } catch (_) {}
+  }
+
+  function detectPayUrlFromLocation() {
+    const pathname = window.location.pathname || '';
+    const hash = window.location.hash || '';
+    if (/\/pay\/?$/i.test(pathname)) {
+      return window.location.href;
+    }
+    if (/^#\/?pay(\?|$)/i.test(hash)) {
+      return window.location.href;
+    }
+    return '';
+  }
+
+  function clearPayLocationBar(targetHash = '#dashboard') {
+    try {
+      const pathname = window.location.pathname || '';
+      const hash = window.location.hash || '';
+      if (/\/pay\/?$/i.test(pathname) || /^#\/?pay(\?|$)/i.test(hash) || window.location.search) {
+        window.history.replaceState(null, '', `/${targetHash}`);
+      }
+    } catch (_) {}
   }
 
   async function initApp() {
     bindGlobalEvents();
+    window.addEventListener('hashchange', () => {
+      const locPay = detectPayUrlFromLocation();
+      if (locPay && state.dashboard?.user) {
+        clearPayLocationBar(`#${state.screen || 'dashboard'}`);
+        openQrConfirmFromUrl(locPay, false);
+      }
+    });
     await loadAuthAndRoute();
   }
 
   async function loadAuthAndRoute() {
     const prefillInvite = extractInviteFromURL();
+    const incomingPayUrl = detectPayUrlFromLocation();
+    let invalidIncomingErr = '';
+    if (incomingPayUrl && window.FamilyBankQR) {
+      const parsed = window.FamilyBankQR.parsePaymentUrl(incomingPayUrl);
+      if (parsed.ok) {
+        savePendingPayUrl(incomingPayUrl);
+      } else {
+        invalidIncomingErr = parsed.error || 'Некорректная платёжная ссылка.';
+        clearPendingPayUrl();
+      }
+    }
     try {
       state.authStatus = await api('/api/v1/auth/status');
     } catch (err) {
@@ -500,6 +664,7 @@
 
     if (!state.authStatus.initialized) {
       state.authTab = 'setup';
+      if (invalidIncomingErr) state.authError = invalidIncomingErr;
       showAuthShell();
       return;
     }
@@ -513,6 +678,7 @@
       if (!state.selectedKidLoginId && state.authStatus.kids && state.authStatus.kids.length > 0) {
         state.selectedKidLoginId = state.authStatus.kids[0].id;
       }
+      if (invalidIncomingErr) state.authError = invalidIncomingErr;
       showAuthShell();
       return;
     }
@@ -523,6 +689,21 @@
 
     await refreshDashboard();
     showAppShell();
+
+    if (invalidIncomingErr) {
+      clearPayLocationBar(`#${state.screen}`);
+      state.qrScan.pasteValue = incomingPayUrl;
+      state.qrScan.errorMessage = invalidIncomingErr;
+      openQrScanModal(true);
+      return;
+    }
+
+    const pendingPay = readPendingPayUrl();
+    if (pendingPay) {
+      clearPendingPayUrl();
+      clearPayLocationBar(`#${state.screen}`);
+      await openQrConfirmFromUrl(pendingPay, false);
+    }
   }
 
   async function refreshDashboard() {
@@ -747,6 +928,29 @@
       `;
     }
 
+    const pendingRaw = readPendingPayUrl();
+    let pendingNoticeHtml = '';
+    if (pendingRaw && window.FamilyBankQR) {
+      const parsedPending = window.FamilyBankQR.parsePaymentUrl(pendingRaw);
+      if (parsedPending.ok) {
+        const amtSummary = parsedPending.amountStr
+          ? `на сумму <strong>${esc(formatDenomAmount(Number(parsedPending.amountBase), parsedPending.currency))}</strong>`
+          : `с открытой суммой (<strong>${esc(parsedPending.currency)}</strong>)`;
+        const memoSummary = parsedPending.memo ? ` • «${esc(parsedPending.memo)}»` : '';
+        const toSummary =
+          parsedPending.recipientKind === 'iban'
+            ? window.FamilyBankQR.formatIbanGroups(parsedPending.to)
+            : shortAddr(parsedPending.to);
+        pendingNoticeHtml = `
+          <div class="auth-pending-pay" data-testid="auth-pending-pay-notice">
+            <div style="font-weight:700;margin-bottom:3px;">Ожидает подтверждение перевода по платёжной ссылке</div>
+            <div>Получатель: <span class="mono">${esc(toSummary)}</span> • ${amtSummary}${memoSummary}.</div>
+            <div style="margin-top:3px;font-size:12px;opacity:0.9;">После входа в свой аккаунт (пароль или детский PIN) сразу откроется окно проверки и подтверждения перевода. Автосписание не выполняется.</div>
+          </div>
+        `;
+      }
+    }
+
     root.innerHTML = `
       <div class="auth-layout">
         <div class="auth-info-panel">
@@ -768,6 +972,7 @@
           </div>
         </div>
         <div class="auth-card">
+          ${pendingNoticeHtml}
           <div class="auth-tabs" data-testid="auth-tabs">
             ${
               !st.initialized
@@ -927,6 +1132,38 @@
         <div class="card">
           <div class="card-header"><div class="card-title">Быстрые операции</div></div>
           <div class="quick-actions-grid">
+            <div class="qa-qr-pair">
+              <button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-receive" data-testid="qa-qr-receive">
+                <div class="qa-icon" style="background:#e0f2fe;color:#0369a1;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                    <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                    <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+                    <path d="M14 14h3v3h-3z"></path>
+                    <path d="M20 14v7h-6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <div class="qa-title">Получить по QR</div>
+                  <div class="qa-desc">Счёт и ссылка</div>
+                </div>
+              </button>
+              <button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-scan" data-testid="qa-qr-scan">
+                <div class="qa-icon" style="background:#dcfce7;color:#15803d;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+                    <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+                    <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+                    <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+                    <line x1="4" y1="12" x2="20" y2="12"></line>
+                  </svg>
+                </div>
+                <div>
+                  <div class="qa-title">Сканировать QR</div>
+                  <div class="qa-desc">Камера / фото</div>
+                </div>
+              </button>
+            </div>
             <button type="button" class="qa-btn" data-action="open-transfer" data-testid="qa-transfer">
               <div class="qa-icon" style="background:#dbeafe;color:#1d4ed8;">⇄</div>
               <div class="qa-title">Перевод в семье</div>
@@ -999,6 +1236,7 @@
                 }).join('')}
                 ${!getIssuedCurrencyMap().ubonus && !(m.balances && m.balances.ubonus) ? `<div class="member-stat-row"><span>Бонусы:</span><strong class="num">${formatUbonus(m.bonus_balance_ubonus)}</strong></div>` : ''}
                 ${m.role === 'child' && m.daily_limit_urub > 0 ? `<div class="member-stat-row"><span>Лимит в день:</span><strong class="num">${formatUrub(m.daily_limit_urub)}</strong></div>` : ''}
+                ${m.id === u.id ? `<div style="margin-top:6px;"><button type="button" class="btn btn-sm btn-outline" style="width:100%;" data-action="open-qr-receive" data-testid="member-qr-receive-${esc(m.id)}">Показать мой QR</button></div>` : ''}
               </div>
             </div>`;
             })
@@ -2265,6 +2503,41 @@
           openVaultDepositModal(btn.dataset.id);
         } else if (action === 'open-vault-withdraw') {
           openVaultWithdrawModal(btn.dataset.id);
+        } else if (action === 'open-qr-receive') {
+          openQrReceiveModal();
+        } else if (action === 'open-qr-scan') {
+          openQrScanModal(false);
+        } else if (action === 'qr-set-recipient-mode') {
+          state.qrReceive.recipientMode = btn.dataset.mode === 'address' ? 'address' : 'iban';
+          openQrReceiveModal();
+        } else if (action === 'qr-preset-amount') {
+          state.qrReceive.amount = btn.dataset.val || '';
+          const amtInp = document.getElementById('qr-receive-amount');
+          if (amtInp) amtInp.value = state.qrReceive.amount;
+          refreshQrReceiveStageInPlace();
+        } else if (action === 'qr-copy-web-url') {
+          const model = computeQrReceiveModel();
+          if (model.built.ok) await copyText(model.built.webUrl, 'Платёжная ссылка скопирована');
+        } else if (action === 'qr-copy-custom-uri') {
+          const model = computeQrReceiveModel();
+          if (model.built.ok) await copyText(model.built.customUri, 'URI familybank:// скопирован');
+        } else if (action === 'qr-download-png') {
+          downloadQrReceivePng();
+        } else if (action === 'qr-scan-toggle-camera') {
+          if (state.qrScan.cameraActive) {
+            stopQrCameraStream();
+            openQrScanModal(true);
+          } else {
+            await startQrCameraStream();
+          }
+        } else if (action === 'qr-confirm-switch-account') {
+          const pending = state.qrConfirm.rawUrl;
+          closeModal();
+          if (pending) savePendingPayUrl(pending);
+          await api('/api/v1/auth/logout', { method: 'POST' });
+          state.dashboard = null;
+          state.authError = '';
+          await loadAuthAndRoute();
         } else if (action === 'vault-capitalize') {
           state.busyText = 'Синхронизация календаря узла…';
           renderScreen();
@@ -2313,6 +2586,14 @@
         handleTransferSelectChange(el.value);
       } else if (el.dataset.testid === 'transfer-denom-select') {
         handleTransferDenomChange(el.value);
+      } else if (el.id === 'qr-receive-currency') {
+        state.qrReceive.currency = el.value || 'RUB';
+        openQrReceiveModal();
+      } else if (el.id === 'qr-scan-file-input') {
+        const file = el.files && el.files[0];
+        if (file) {
+          await decodeUploadedQrFile(file);
+        }
       }
     });
 
@@ -2332,6 +2613,24 @@
         if (prev) prev.textContent = formatAmount(out, denom);
       } else if (el.dataset.testid === 'transfer-iban-input') {
         handleTransferIbanInput(el);
+      } else if (el.id === 'qr-receive-amount') {
+        state.qrReceive.amount = el.value;
+        refreshQrReceiveStageInPlace();
+      } else if (el.id === 'qr-receive-memo') {
+        state.qrReceive.memo = el.value;
+        refreshQrReceiveStageInPlace();
+      } else if (el.id === 'qr-scan-paste-input') {
+        state.qrScan.pasteValue = el.value;
+      } else if (el.id === 'qr-confirm-amount-input') {
+        state.qrConfirm.amountInput = el.value;
+      } else if (el.id === 'qr-confirm-memo-input') {
+        state.qrConfirm.memoInput = el.value;
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !document.getElementById('modal-backdrop').hidden) {
+        closeModal();
       }
     });
 
@@ -2702,6 +3001,12 @@
           await refreshDashboard();
           renderChrome();
           renderScreen();
+        } else if (form.id === 'form-qr-paste') {
+          const val = String(fd.get('pay_url') || state.qrScan.pasteValue || '').trim();
+          state.qrScan.pasteValue = val;
+          await openQrConfirmFromUrl(val, true);
+        } else if (form.id === 'form-qr-confirm') {
+          await submitQrConfirmTransfer();
         } else if (form.id === 'form-vault-withdraw') {
           const amt = parseRubToUrub(fd.get('amount'));
           if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
@@ -2931,6 +3236,10 @@
     state.transferResolved = null;
     openModal(`
       <h3 style="margin-top:0;">Перевод по IBAN или члену семьи</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <button type="button" class="btn btn-sm btn-outline" data-action="open-qr-receive" data-testid="transfer-qr-receive">Получить по QR</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="open-qr-scan" data-testid="transfer-qr-scan">Сканировать QR</button>
+      </div>
       <form id="form-transfer" novalidate>
         <div class="form-field">
           <label>Получатель из семьи (быстрый выбор)</label>
@@ -3276,6 +3585,603 @@
         </div>
       </form>
     `);
+  }
+
+  /* ---------- QR Receive, Scan (Camera + LAN Fallback) & Confirm Transfer ---------- */
+
+  function isBrowserCameraSupported() {
+    if (typeof window !== 'undefined' && window.isSecureContext === false) return false;
+    return Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+  }
+
+  function getActiveMemberFull() {
+    const d = state.dashboard;
+    if (!d || !d.user) return null;
+    return (d.members || []).find((m) => m.id === d.user.id) || d.user;
+  }
+
+  function computeQrReceiveModel() {
+    const qr = window.FamilyBankQR;
+    const active = getActiveMemberFull() || { display_name: 'Участник', role: 'parent', wallet_addr: '', login: 'user', accent_color: '#2563eb', avatar_key: 'СБ' };
+    const cur = getCurrencyMeta(state.qrReceive.currency || 'RUB');
+    const iban = (active.ibans && (active.ibans[cur.denom] || active.ibans[cur.code])) || (qr ? qr.deriveFamilyIban(active.wallet_addr, cur.code) : '');
+    const formattedIban = qr ? qr.formatIbanGroups(iban) : iban;
+    const recipientVal = state.qrReceive.recipientMode === 'address' ? active.wallet_addr : iban;
+    const built = qr
+      ? qr.buildPaymentUrls(recipientVal, cur.code, state.qrReceive.amount, state.qrReceive.memo)
+      : { ok: false, error: 'Модуль QR-кода не загружен.' };
+    return { active, cur, iban, formattedIban, recipientVal, built };
+  }
+
+  function renderQrReceiveStageInner(model) {
+    if (!model.built.ok) {
+      return `
+        <div class="qr-error-box" style="margin:0;width:100%;text-align:left;" data-testid="qr-receive-validation-error">
+          <strong>Проверьте параметры QR-счёта:</strong><br/>
+          ${esc(model.built.error)}
+        </div>
+      `;
+    }
+    const qr = window.FamilyBankQR;
+    const amtLabel = model.built.amountCheck.empty
+      ? `Открытый счёт • ${model.cur.code} (${model.cur.symbol})`
+      : formatDenomAmount(Number(model.built.amountCheck.amountBase), model.cur.code);
+    const subLabel = model.built.amountCheck.empty
+      ? 'Сумму введёт отправитель при подтверждении'
+      : model.built.memo
+      ? `«${model.built.memo}»`
+      : 'Фиксированная сумма к получению';
+
+    return `
+      <div class="qr-code-frame" data-testid="qr-receive-code">
+        ${qr.renderQrSvgHtml(model.built.webUrl)}
+      </div>
+      <div class="qr-stage-amount num">${esc(amtLabel)}</div>
+      <div class="qr-stage-meta">${esc(model.active.display_name)} (${esc(roleLabel(model.active.role))}) • ${esc(subLabel)}</div>
+      <div style="margin-top:6px;display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--emerald-700);background:var(--emerald-50);border:1px solid var(--emerald-100);padding:2px 9px;border-radius:999px;font-weight:600;">
+        ✓ Офлайн ISO/IEC 18004 • открывается камерой телефона в браузере
+      </div>
+      <output class="qr-url-box mono" data-testid="qr-receive-url">${esc(model.built.webUrl)}</output>
+      <div class="qr-actions-grid">
+        <button type="button" class="btn btn-sm btn-primary" data-action="qr-copy-web-url" data-testid="qr-receive-copy-url">Копировать ссылку</button>
+        <button type="button" class="btn btn-sm btn-outline" data-action="qr-copy-custom-uri" data-testid="qr-receive-copy-uri">URI familybank://</button>
+        <button type="button" class="btn btn-sm btn-emerald btn-full" data-action="qr-download-png" data-testid="qr-receive-download-png">↓ Скачать PNG QR-кода</button>
+      </div>
+    `;
+  }
+
+  function openQrReceiveModal() {
+    const model = computeQrReceiveModel();
+    const curList = [];
+    const seenCodes = new Set();
+    for (const c of Object.values(window.FamilyBankQR ? window.FamilyBankQR.CURRENCIES : {})) {
+      if (!seenCodes.has(c.code)) {
+        seenCodes.add(c.code);
+        curList.push(c);
+      }
+    }
+    for (const rawCur of state.dashboard?.currencies || []) {
+      const denom = String(rawCur.denom || rawCur.token_id || '').toLowerCase();
+      if (!denom || denom === 'ufct') continue;
+      const meta = getCurrencyMeta(denom);
+      if (meta && !seenCodes.has(meta.code)) {
+        seenCodes.add(meta.code);
+        curList.push(meta);
+      }
+    }
+    const curOptionsHtml = curList
+      .map((c) => {
+        const bal = getMemberCurrencyBalanceRaw(model.active, c.code);
+        return `<option value="${esc(c.code)}" ${c.code === model.cur.code ? 'selected' : ''}>${esc(c.code)} (${esc(c.symbol)}) — ${esc(c.name)} (${esc(formatDenomAmount(bal, c.code))})</option>`;
+      })
+      .join('');
+
+    const presets = model.cur.decimals === 0 ? ['25', '50', '100', ''] : ['250', '750', '1500', ''];
+    const presetsHtml = presets
+      .map((val) => {
+        const isOpen = val === '';
+        const activeChip = String(state.qrReceive.amount || '').trim() === val;
+        return `<button type="button" class="filter-chip${activeChip ? ' active' : ''}" data-action="qr-preset-amount" data-val="${esc(val)}">${isOpen ? 'Любая сумма' : `+${val} ${esc(model.cur.symbol)}`}</button>`;
+      })
+      .join('');
+
+    const memoLen = String(state.qrReceive.memo || '').length;
+
+    openModal(`
+      <div data-testid="qr-receive-modal">
+        <div class="qr-modal-head">
+          <div>
+            <span class="member-role-pill ${esc(model.active.role)}" style="margin-bottom:4px;display:inline-block;">Платёжный QR-запрос • LAN офлайн</span>
+            <h3 class="card-title" style="font-size:18px;margin:0;">Получить перевод по QR-коду</h3>
+            <p class="card-subtitle" style="margin:2px 0 0;">Покажите QR-код на экране или отправьте ссылку — штатная камера смартфона откроет форму подтверждения в браузере</p>
+          </div>
+          <button type="button" class="qr-close-x" data-action="close-modal" aria-label="Закрыть">✕</button>
+        </div>
+        <div class="qr-receive-grid">
+          <div>
+            <div class="qr-account-strip">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                <span class="avatar-sm" style="background:${esc(model.active.accent_color || '#2563eb')}">${esc(model.active.avatar_key || 'СБ')}</span>
+                <div style="min-width:0;">
+                  <div style="font-weight:700;font-size:13px;">Получатель: ${esc(model.active.display_name)}</div>
+                  <div style="font-size:11.5px;color:var(--text-muted);">${esc(roleLabel(model.active.role))}</div>
+                </div>
+              </div>
+              <div class="segmented" style="padding:2px;">
+                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'iban' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="iban">Семейный IBAN</button>
+                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'address' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="address">firma1...</button>
+              </div>
+            </div>
+            <div class="qr-iban-line mono" id="qr-receive-requisite-line">
+              ${
+                state.qrReceive.recipientMode === 'iban'
+                  ? `Счёт IBAN (${esc(model.cur.code)}): <strong>${esc(model.formattedIban)}</strong>`
+                  : `Кошелёк FirmaChain: <strong>${esc(model.active.wallet_addr)}</strong>`
+              }
+            </div>
+            <div class="form-field">
+              <label for="qr-receive-currency">Валюта получения</label>
+              <select id="qr-receive-currency" class="form-input" data-testid="qr-receive-currency">${curOptionsHtml}</select>
+            </div>
+            <div class="form-field">
+              <label for="qr-receive-amount">Сумма перевода <span style="font-weight:400;color:var(--text-muted);">(необязательно — пусто = сумму введёт отправитель)</span></label>
+              <input id="qr-receive-amount" type="text" inputmode="decimal" class="form-input num" data-testid="qr-receive-amount" value="${esc(state.qrReceive.amount)}" placeholder="${model.cur.decimals === 0 ? 'Целое число ★ или оставьте пустым' : 'Например: 750 или 1250.50 (пусто — открытый счёт)'}" />
+              <div class="chip-row" style="margin-top:5px;" id="qr-receive-presets">${presetsHtml}</div>
+            </div>
+            <div class="form-field" style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <label for="qr-receive-memo" style="margin:0;">Подпись / назначение платежа</label>
+                <span class="num" id="qr-receive-memo-count" style="font-size:11px;color:var(--text-muted);">${memoLen} / 140</span>
+              </div>
+              <input id="qr-receive-memo" type="text" maxlength="140" class="form-input" data-testid="qr-receive-memo" value="${esc(state.qrReceive.memo)}" placeholder="Например: Скинуться на подарок маме" />
+            </div>
+          </div>
+          <div class="qr-stage-card" id="qr-receive-stage">
+            ${renderQrReceiveStageInner(model)}
+          </div>
+        </div>
+      </div>
+    `, 'modal-wide');
+  }
+
+  function refreshQrReceiveStageInPlace() {
+    const stage = document.getElementById('qr-receive-stage');
+    if (!stage) return;
+    const model = computeQrReceiveModel();
+    stage.innerHTML = renderQrReceiveStageInner(model);
+    const reqLine = document.getElementById('qr-receive-requisite-line');
+    if (reqLine) {
+      reqLine.innerHTML =
+        state.qrReceive.recipientMode === 'iban'
+          ? `Счёт IBAN (${esc(model.cur.code)}): <strong>${esc(model.formattedIban)}</strong>`
+          : `Кошелёк FirmaChain: <strong>${esc(model.active.wallet_addr)}</strong>`;
+    }
+    const cnt = document.getElementById('qr-receive-memo-count');
+    if (cnt) cnt.textContent = `${String(state.qrReceive.memo || '').length} / 140`;
+    const curAmtTrim = String(state.qrReceive.amount || '').trim();
+    document.querySelectorAll('#qr-receive-presets [data-action="qr-preset-amount"]').forEach((btn) => {
+      btn.classList.toggle('active', (btn.getAttribute('data-val') || '') === curAmtTrim);
+    });
+  }
+
+  function buildQrPngDataUrl(model) {
+    const qrCodec = window.FamilyBankQR;
+    if (!qrCodec || !model || !model.built || !model.built.ok) return null;
+    const qr = qrCodec.encodeQrMatrix(model.built.webUrl);
+    const quiet = 5;
+    const scale = Math.max(6, Math.min(10, Math.floor(380 / (qr.size + quiet * 2))));
+    const qrBoxPx = (qr.size + quiet * 2) * scale;
+    const padX = 28;
+    const topH = 44;
+    const botH = 58;
+    const canvas = document.createElement('canvas');
+    canvas.width = qrBoxPx + padX * 2;
+    canvas.height = qrBoxPx + topH + botH;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`Семейный банк • ${model.active.display_name}`, canvas.width / 2, 27);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(padX, topH, qrBoxPx, qrBoxPx);
+    ctx.fillStyle = '#0f172a';
+    for (let y = 0; y < qr.size; y += 1) {
+      for (let x = 0; x < qr.size; x += 1) {
+        if (qr.modules[y * qr.size + x]) {
+          ctx.fillRect(padX + (x + quiet) * scale, topH + (y + quiet) * scale, scale, scale);
+        }
+      }
+    }
+
+    const amtLabel = model.built.amountCheck.empty
+      ? `Открытый счёт (${model.cur.code})`
+      : formatDenomAmount(Number(model.built.amountCheck.amountBase), model.cur.code);
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(amtLabel, canvas.width / 2, topH + qrBoxPx + 24);
+    ctx.fillStyle = '#475569';
+    ctx.font = '12px monospace';
+    ctx.fillText(model.formattedIban || shortAddr(model.active.wallet_addr), canvas.width / 2, topH + qrBoxPx + 44);
+    return canvas.toDataURL('image/png');
+  }
+
+  function downloadQrReceivePng() {
+    const model = computeQrReceiveModel();
+    const dataUrl = buildQrPngDataUrl(model);
+    if (!dataUrl) {
+      showToast('Исправьте параметры суммы или подписи перед скачиванием QR', 'error');
+      return;
+    }
+    window.__lastQrPngDataUrl = dataUrl;
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = `family-bank-qr-${model.active.login || 'account'}-${model.cur.code.toLowerCase()}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast(`PNG-файл QR-кода сохранён (${link.download})`);
+  }
+
+  function openQrScanModal(keepError = false) {
+    if (!keepError) {
+      state.qrScan.errorMessage = '';
+      state.qrScan.cameraDeniedReason = '';
+    }
+    const camSupported = isBrowserCameraSupported();
+    const showFallbackNotice = !camSupported || Boolean(state.qrScan.cameraDeniedReason);
+    const fallbackReason = !camSupported
+      ? 'Браузер ограничивает прямой видеопоток камеры (getUserMedia) на незащищённом HTTP в домашней сети или камера отсутствует.'
+      : state.qrScan.cameraDeniedReason;
+
+    openModal(`
+      <div data-testid="qr-scan-modal">
+        <div class="qr-modal-head">
+          <div>
+            <span class="member-role-pill parent" style="margin-bottom:4px;display:inline-block;">Офлайн-сканер • 0 внешних сервисов</span>
+            <h3 class="card-title" style="font-size:18px;margin:0;">Сканировать QR-код платежа</h3>
+            <p class="card-subtitle" style="margin:2px 0 0;">Наведите камеру, загрузите/сфотографируйте QR или вставьте платёжную ссылку</p>
+          </div>
+          <button type="button" class="qr-close-x" data-action="close-modal" aria-label="Закрыть">✕</button>
+        </div>
+
+        ${
+          showFallbackNotice
+            ? `<div class="qr-fallback-notice" data-testid="qr-scan-fallback-notice">
+                 <strong>Режим без прямого видеопотока камеры (LAN HTTP / нет камеры):</strong><br/>
+                 ${esc(fallbackReason)}<br/>
+                 Вы можете <strong>сфотографировать или выбрать изображение QR-кода</strong> ниже (на смартфоне откроется системная камера даже по HTTP) либо <strong>вставить платёжную ссылку</strong> вручную.
+               </div>`
+            : ''
+        }
+
+        <div class="qr-viewfinder-wrap">
+          <video class="qr-scan-video" data-testid="qr-scan-video" playsinline muted ${state.qrScan.cameraActive ? '' : 'hidden'}></video>
+          ${
+            state.qrScan.cameraActive
+              ? `<div class="qr-reticle"><div class="qr-scan-beam"></div></div>`
+              : `<div style="padding:18px;text-align:center;">
+                   <div style="font-size:13px;font-weight:600;color:#e2e8f0;margin-bottom:8px;">${camSupported ? 'Камера готова к запуску' : 'Видеопоток камеры недоступен в текущем контексте'}</div>
+                   <button type="button" class="btn btn-sm ${camSupported ? 'btn-primary' : 'btn-outline'}" data-action="qr-scan-toggle-camera" data-testid="qr-scan-camera-btn" ${camSupported ? '' : 'disabled'}>
+                     ${camSupported ? 'Включить камеру' : 'Камера недоступна (используйте фото QR ниже)'}
+                   </button>
+                 </div>`
+          }
+        </div>
+
+        ${
+          state.qrScan.cameraActive
+            ? `<div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
+                 <button type="button" class="btn btn-sm btn-outline" data-action="qr-scan-toggle-camera" data-testid="qr-scan-camera-btn">Остановить камеру</button>
+               </div>`
+            : ''
+        }
+
+        ${state.qrScan.errorMessage ? `<div class="qr-error-box" data-testid="qr-scan-error">${esc(state.qrScan.errorMessage)}</div>` : ''}
+
+        <div class="qr-upload-box${showFallbackNotice ? ' primary-fallback' : ''}">
+          <label for="qr-scan-file-input" style="font-weight:700;font-size:13px;color:var(--text-primary);">Сфотографировать или загрузить изображение QR-кода</label>
+          <div style="font-size:12px;color:var(--text-secondary);">Декодирование выполняется локально в браузере (работает по LAN HTTP без HTTPS)</div>
+          <input id="qr-scan-file-input" type="file" accept="image/*" class="qr-file-input" data-testid="qr-scan-file-input" />
+        </div>
+
+        <form id="form-qr-paste">
+          <div class="form-field" style="margin-bottom:8px;">
+            <label for="qr-scan-paste-input">Или вставьте платёжную ссылку (http(s)://.../pay?..., /pay?..., #pay?..., familybank://pay?...)</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <input id="qr-scan-paste-input" name="pay_url" type="text" class="form-input mono" style="flex:1;min-width:180px;" data-testid="qr-scan-paste-input" value="${esc(state.qrScan.pasteValue)}" placeholder="http://192.168.1.50:8080/pay?v=1&to=..." />
+              <button type="submit" class="btn btn-primary" data-testid="qr-scan-paste-submit">Проверить</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `, 'modal-medium');
+  }
+
+  async function startQrCameraStream() {
+    if (!isBrowserCameraSupported()) {
+      state.qrScan.cameraDeniedReason = 'Камера недоступна в текущем контексте браузера.';
+      openQrScanModal(true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      activeQrStream = stream;
+      state.qrScan.cameraActive = true;
+      state.qrScan.cameraDeniedReason = '';
+      state.qrScan.errorMessage = '';
+      openQrScanModal(true);
+      const vid = document.querySelector('[data-testid="qr-scan-video"]');
+      if (!vid) {
+        stopQrCameraStream();
+        return;
+      }
+      vid.srcObject = stream;
+      await vid.play();
+
+      const scanCanvas = document.createElement('canvas');
+      let busy = false;
+      activeQrScanTimer = setInterval(async () => {
+        if (busy || !activeQrStream || vid.readyState < 2 || !vid.videoWidth) return;
+        busy = true;
+        try {
+          scanCanvas.width = vid.videoWidth;
+          scanCanvas.height = vid.videoHeight;
+          const ctx = scanCanvas.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(vid, 0, 0, scanCanvas.width, scanCanvas.height);
+          const decoded = await window.FamilyBankQR.decodeQrFromCanvas(scanCanvas);
+          if (decoded) {
+            stopQrCameraStream();
+            await openQrConfirmFromUrl(decoded, true);
+          }
+        } catch (_) {
+          // keep scanning
+        } finally {
+          busy = false;
+        }
+      }, 320);
+    } catch (err) {
+      stopQrCameraStream();
+      state.qrScan.cameraDeniedReason = `Доступ к камере не получен (${err.name || err.message}).`;
+      openQrScanModal(true);
+    }
+  }
+
+  async function decodeUploadedQrFile(file) {
+    state.qrScan.errorMessage = '';
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Не удалось прочитать выбранный файл изображения.'));
+        reader.readAsDataURL(file);
+      });
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Выбранный файл не является корректным изображением.'));
+        el.src = String(dataUrl);
+      });
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1));
+      const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+      const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const decoded = await window.FamilyBankQR.decodeQrFromCanvas(canvas);
+      if (!decoded) {
+        state.qrScan.errorMessage = 'QR-код на изображении не найден. Попробуйте более чёткое фото или вставьте платёжную ссылку вручную.';
+        openQrScanModal(true);
+        return;
+      }
+      state.qrScan.pasteValue = decoded;
+      await openQrConfirmFromUrl(decoded, true);
+    } catch (err) {
+      state.qrScan.errorMessage = err.message || 'Ошибка при декодировании изображения QR-кода.';
+      openQrScanModal(true);
+    }
+  }
+
+  async function openQrConfirmFromUrl(rawUrl, fromScanner = false) {
+    const cleanRaw = String(rawUrl || '').trim();
+    const qr = window.FamilyBankQR;
+    if (qr) {
+      const localCheck = qr.parsePaymentUrl(cleanRaw);
+      if (!localCheck.ok) {
+        state.qrScan.pasteValue = cleanRaw;
+        state.qrScan.errorMessage = localCheck.error || 'Некорректная платёжная ссылка.';
+        openQrScanModal(true);
+        return;
+      }
+    }
+
+    try {
+      const resolved = await api(`/api/v1/pay/resolve?url=${encodeURIComponent(cleanRaw)}`);
+      state.qrConfirm = {
+        resolved,
+        rawUrl: cleanRaw,
+        amountInput: resolved.has_amount ? String(resolved.amount || '') : '',
+        memoInput: String(resolved.memo || ''),
+        errorMessage: '',
+        submitting: false,
+      };
+      renderQrConfirmModal();
+    } catch (err) {
+      const msg = (err.data && (err.data.error || err.data.message)) || err.message || 'Платёжная ссылка отклонена сервером.';
+      state.qrScan.pasteValue = cleanRaw;
+      state.qrScan.errorMessage = msg;
+      openQrScanModal(true);
+      if (!fromScanner) {
+        showToast(msg, 'error');
+      }
+    }
+  }
+
+  function renderQrConfirmModal() {
+    const c = state.qrConfirm;
+    const r = c.resolved;
+    if (!r) return;
+    const cur = r.currency || getCurrencyMeta('RUB');
+    const rec = r.recipient_member;
+
+    let recipientHtml = '';
+    if (rec) {
+      recipientHtml = `
+        <div class="qr-recipient-card verified" data-testid="qr-confirm-recipient">
+          <span class="avatar-lg" style="background:${esc(rec.accent_color || '#2563eb')}">${esc(rec.avatar_key || 'СБ')}</span>
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:700;font-size:14.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span>${esc(rec.display_name)}</span>
+              <span class="member-role-pill ${esc(rec.role)}">${esc(roleLabel(rec.role))}</span>
+              <span style="font-size:11px;color:var(--emerald-700);font-weight:600;">✓ Участник семьи</span>
+            </div>
+            ${r.recipient_iban_formatted ? `<div class="mono" style="font-size:11.5px;color:var(--text-secondary);margin-top:3px;">IBAN: ${esc(r.recipient_iban_formatted)}</div>` : ''}
+            <div class="mono" style="font-size:11.5px;color:var(--text-muted);word-break:break-all;margin-top:2px;">${esc(r.recipient_addr)}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      recipientHtml = `
+        <div class="qr-recipient-card external" data-testid="qr-confirm-recipient">
+          <span class="avatar-lg" style="background:#d97706;">↗</span>
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:700;font-size:14px;">Внешний кошелёк FirmaChain</div>
+            <div class="mono" style="font-size:11.5px;color:var(--text-primary);word-break:break-all;margin-top:4px;">${esc(r.recipient_addr)}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    let warningHtml = '';
+    if (r.is_self) {
+      warningHtml = `
+        <div class="qr-warning-box blocked" data-testid="qr-confirm-warning">
+          <strong>Перевод самому себе невозможен.</strong> Получатель совпадает с текущим активным аккаунтом (${esc(state.dashboard?.user?.display_name || '')}).
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-sm btn-outline" data-action="qr-confirm-switch-account">Сменить аккаунт и оплатить</button>
+          </div>
+        </div>
+      `;
+    } else if (r.is_external) {
+      warningHtml = `
+        <div class="qr-warning-box caution" data-testid="qr-confirm-warning">
+          <strong>Внимание: внешний получатель.</strong> Адрес <span class="mono" style="word-break:break-all;">${esc(r.recipient_addr)}</span> не найден среди участников вашей семьи. Проверьте реквизиты перед подтверждением.
+        </div>
+      `;
+    }
+
+    const balFormatted = formatDenomAmount(r.sender_balance_raw, cur.code);
+    const submitDisabled = r.is_self || c.submitting;
+
+    openModal(`
+      <div data-testid="qr-confirm-modal">
+        <div class="qr-modal-head">
+          <div>
+            <span class="member-role-pill ${r.is_self ? 'admin' : 'child'}" style="margin-bottom:4px;display:inline-block;">Подтверждение перевода • x/bank.MsgSend</span>
+            <h3 class="card-title" style="font-size:18px;margin:0;">Подтвердите перевод по ссылке</h3>
+            <p class="card-subtitle" style="margin:2px 0 0;">Проверьте получателя, валюту и сумму — транзакция отправляется только после нажатия кнопки ниже</p>
+          </div>
+          <button type="button" class="qr-close-x" data-action="close-modal" aria-label="Закрыть">✕</button>
+        </div>
+
+        ${recipientHtml}
+        ${warningHtml}
+
+        <div class="qr-currency-bar" data-testid="qr-confirm-currency">
+          <span>Валюта: <strong>${esc(cur.code)} (${esc(cur.symbol)}) — ${esc(cur.name)}</strong></span>
+          <span class="num">Доступно: <strong>${esc(balFormatted)}</strong></span>
+        </div>
+
+        ${c.errorMessage ? `<div class="qr-error-box" data-testid="qr-confirm-error">${esc(c.errorMessage)}</div>` : ''}
+
+        <form id="form-qr-confirm">
+          <div class="form-field">
+            <label for="qr-confirm-amount-input">Сумма перевода (${esc(cur.symbol)})${r.has_amount ? ' • из платёжной ссылки' : ' • открытый запрос (введите сумму)'}</label>
+            <input id="qr-confirm-amount-input" name="amount" type="text" inputmode="decimal" class="form-input num" data-testid="qr-confirm-amount-input" value="${esc(c.amountInput)}" placeholder="${cur.decimals === 0 ? 'Целое число ★' : 'Например: 250.50'}" ${r.is_self ? 'disabled' : ''} required />
+          </div>
+          <div class="form-field">
+            <label for="qr-confirm-memo-input">Подпись / назначение платежа (tx.body.memo, до 140 симв.)</label>
+            <input id="qr-confirm-memo-input" name="memo" type="text" maxlength="140" class="form-input" data-testid="qr-confirm-memo-input" value="${esc(c.memoInput)}" placeholder="Назначение перевода" ${r.is_self ? 'disabled' : ''} />
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
+            <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+            <button type="submit" class="btn btn-primary" data-testid="qr-confirm-submit-btn" ${submitDisabled ? 'disabled' : ''}>
+              ${c.submitting ? 'Отправка в FirmaChain…' : 'Подтвердить и отправить'}
+            </button>
+          </div>
+        </form>
+      </div>
+    `, 'modal-medium');
+
+    if (!r.has_amount && !r.is_self) {
+      const inp = document.getElementById('qr-confirm-amount-input');
+      if (inp) inp.focus();
+    }
+  }
+
+  async function submitQrConfirmTransfer() {
+    const c = state.qrConfirm;
+    const r = c.resolved;
+    if (!r || r.is_self || c.submitting) return;
+    const qr = window.FamilyBankQR;
+    const cur = r.currency || getCurrencyMeta('RUB');
+
+    const amtCheck = qr.validateAmountForCurrency(c.amountInput, cur);
+    if (!amtCheck.ok || amtCheck.empty) {
+      c.errorMessage = amtCheck.empty ? 'Укажите положительную сумму перевода.' : amtCheck.error;
+      renderQrConfirmModal();
+      return;
+    }
+    const memoCheck = qr.validateMemoText(c.memoInput);
+    if (!memoCheck.ok) {
+      c.errorMessage = memoCheck.error;
+      renderQrConfirmModal();
+      return;
+    }
+    const amountRaw = Number(amtCheck.amountBase);
+    if (amountRaw > Number(r.sender_balance_raw || 0)) {
+      c.errorMessage = `Недостаточно средств на счёте (доступно ${formatDenomAmount(r.sender_balance_raw, cur.code)}).`;
+      renderQrConfirmModal();
+      return;
+    }
+
+    c.submitting = true;
+    c.errorMessage = '';
+    renderQrConfirmModal();
+
+    try {
+      await api('/api/v1/txs/transfer', {
+        method: 'POST',
+        body: {
+          to_addr: r.recipient_addr,
+          denom: cur.denom,
+          currency: cur.code,
+          amount_raw: amountRaw,
+          comment: memoCheck.memo,
+        },
+      });
+      closeModal();
+      showToast(`Перевод ${formatDenomAmount(amountRaw, cur.code)} успешно отправлен`);
+      await refreshDashboard();
+      renderChrome();
+      renderScreen();
+    } catch (err) {
+      c.submitting = false;
+      c.errorMessage = (err.data && (err.data.error || err.data.message)) || err.message || 'Ошибка при отправке перевода.';
+      renderQrConfirmModal();
+    }
   }
 
   document.addEventListener('DOMContentLoaded', initApp);
