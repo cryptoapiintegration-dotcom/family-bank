@@ -29,7 +29,7 @@ docker compose down
 ./scripts/test-e2e.sh
 ```
 
-Подробная архитектура и эксплуатационный профиль Raspberry Pi 4B — в [docs/architecture.md](docs/architecture.md) и [docs/raspberry-pi-stand.md](docs/raspberry-pi-stand.md).
+Подробная архитектура, аудит безопасности / архитектура PQC и эксплуатационный профиль Raspberry Pi 4B — в [docs/architecture.md](docs/architecture.md), [docs/security-and-pqc.md](docs/security-and-pqc.md) и [docs/raspberry-pi-stand.md](docs/raspberry-pi-stand.md).
 
 ---
 
