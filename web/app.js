@@ -50,6 +50,7 @@
       amount: '',
       memo: '',
       recipientMode: 'iban',
+      targetMemberId: '',
     },
     qrScan: {
       cameraActive: false,
@@ -1851,7 +1852,7 @@
                   ? `<button type="button" class="btn btn-outline btn-sm" data-action="account-expense" data-denom="${esc(targetDenom)}" data-testid="account-action-expense">− Записать трату</button>`
                   : ''
               }
-              <button type="button" class="btn btn-outline btn-sm" data-action="account-qr" data-denom="${esc(targetDenom)}" data-testid="account-action-qr">Получить по QR</button>
+              <button type="button" class="btn btn-outline btn-sm" data-action="account-qr" data-member-id="${esc(member.id)}" data-denom="${esc(targetDenom)}" data-testid="account-action-qr">Получить по QR</button>
               ${
                 isAdmin
                   ? `<button type="button" class="btn btn-amber btn-sm" data-action="account-mint" data-member-id="${esc(member.id)}" data-denom="${esc(targetDenom)}" data-testid="account-action-mint">+ Пополнить / Эмиссия</button>`
@@ -3142,6 +3143,7 @@
           state.txFilteredList = null;
           state.txSearch = '';
           state.accountView = { memberId: '', denom: 'urub', prevScreen: 'dashboard', txs: [], loading: false, error: '' };
+          state.qrReceive.targetMemberId = '';
           await loadAuthAndRoute();
         } else if (action === 'copy-account-iban') {
           e.stopPropagation();
@@ -3167,7 +3169,7 @@
           if (btn.dataset.memberId) state.selectedKidId = btn.dataset.memberId;
           await navigate('kids');
         } else if (action === 'account-qr') {
-          openQrReceiveModal({ denom: btn.dataset.denom || 'urub' });
+          openQrReceiveModal({ denom: btn.dataset.denom || 'urub', memberId: btn.dataset.memberId || '' });
         } else if (action === 'account-mint') {
           const m = (state.dashboard?.members || []).find((x) => x.id === btn.dataset.memberId);
           if (m) openAccountMintModal(m, btn.dataset.denom || 'urub');
@@ -3299,7 +3301,7 @@
         } else if (action === 'open-vault-withdraw') {
           openVaultWithdrawModal(btn.dataset.id);
         } else if (action === 'open-qr-receive') {
-          openQrReceiveModal();
+          openQrReceiveModal({ memberId: '' });
         } else if (action === 'open-qr-scan') {
           openQrScanModal(false);
         } else if (action === 'qr-set-recipient-mode') {
@@ -4158,8 +4160,11 @@
     const prefDenom = opts.denom && denoms.includes(opts.denom) ? opts.denom : denoms[0] || 'urub';
     const selectedOther = (opts.toUserId ? others.find((m) => m.id === opts.toUserId) : null) || others[0] || null;
     const initialIban =
-      opts.toIban ||
-      (selectedOther ? formatIban((selectedOther.ibans && selectedOther.ibans[prefDenom]) || getMemberDenomIbanRaw(selectedOther, prefDenom) || selectedOther.iban || '') : '');
+      opts.toIban && opts.denom === prefDenom
+        ? opts.toIban
+        : selectedOther
+        ? formatIban((selectedOther.ibans && selectedOther.ibans[prefDenom]) || getMemberDenomIbanRaw(selectedOther, prefDenom) || selectedOther.iban || '')
+        : '';
     state.transferResolveSeq++;
     state.transferResolved = null;
     openModal(`
@@ -4562,7 +4567,11 @@
 
   function computeQrReceiveModel() {
     const qr = window.FamilyBankQR;
-    const active = getActiveMemberFull() || { display_name: 'Участник', role: 'parent', wallet_addr: '', login: 'user', accent_color: '#2563eb', avatar_key: 'СБ' };
+    const targetMember =
+      state.qrReceive.targetMemberId && state.dashboard?.members
+        ? state.dashboard.members.find((m) => m.id === state.qrReceive.targetMemberId)
+        : null;
+    const active = targetMember || getActiveMemberFull() || { display_name: 'Участник', role: 'parent', wallet_addr: '', login: 'user', accent_color: '#2563eb', avatar_key: 'СБ' };
     const cur = getCurrencyMeta(state.qrReceive.currency || 'RUB');
     const iban = (active.ibans && (active.ibans[cur.denom] || active.ibans[cur.code])) || (qr ? qr.deriveFamilyIban(active.wallet_addr, cur.code) : '');
     const formattedIban = qr ? qr.formatIbanGroups(iban) : iban;
@@ -4611,6 +4620,9 @@
   }
 
   function openQrReceiveModal(opts = {}) {
+    if (opts && Object.prototype.hasOwnProperty.call(opts, 'memberId')) {
+      state.qrReceive.targetMemberId = opts.memberId || '';
+    }
     if (opts && opts.denom) {
       const dm = getDynamicCurrencyMeta(opts.denom);
       if (dm && dm.symbol) state.qrReceive.currency = dm.symbol;
