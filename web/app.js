@@ -16,6 +16,18 @@
     screen: 'dashboard',
     txSearch: '',
     txFilterKind: 'all',
+    txFilterMemberId: '',
+    txFilterDenom: 'all',
+    txFilteredList: null,
+    txFilterLoading: false,
+    accountView: {
+      memberId: '',
+      denom: 'urub',
+      prevScreen: 'dashboard',
+      txs: [],
+      loading: false,
+      error: '',
+    },
     editingCommentKey: null,
     editingCatKey: null,
 
@@ -38,6 +50,7 @@
       amount: '',
       memo: '',
       recipientMode: 'iban',
+      targetMemberId: '',
     },
     qrScan: {
       cameraActive: false,
@@ -60,6 +73,7 @@
 
   const SCREEN_META = {
     dashboard: ['Семейные балансы и обзор', 'Общий бюджет семьи, счета родителей и детей, быстрые операции'],
+    account: ['Выписка счёта', 'Баланс, реквизиты IBAN, офлайн QR-код и отфильтрованная история операций'],
     treasury: ['Центробанк • Эмиссия', 'Выпуск валют (RUB, USD, EUR), распределение и резервы family-core'],
     family: ['Управление семьёй', 'Участники, привязанные кошельки FirmaChain, инвайт-коды и детские PIN'],
     transactions: ['Лента транзакций', 'Индексированные операции чейна и редактируемые категории/комментарии в SQLite WAL'],
@@ -114,9 +128,26 @@
     return parseRubToUrub(raw);
   }
 
+  function getDynamicCurrencyMeta(denom) {
+    const key = String(denom || 'urub').toLowerCase();
+    if (CURRENCY_META[key]) return CURRENCY_META[key];
+    const issued = getIssuedCurrencyMap()[key];
+    if (issued) {
+      const sym = String(issued.symbol || key.replace(/^u/, '')).toUpperCase();
+      return {
+        symbol: sym,
+        sign: sym,
+        name: issued.name || sym,
+        decimal: Number(issued.decimal ?? 2),
+        label: `${issued.name || sym} (${sym})`,
+      };
+    }
+    const code = key.replace(/^u/, '').toUpperCase() || 'CUR';
+    return { symbol: code, sign: code, name: code, decimal: 2, label: code };
+  }
+
   function formatAmount(raw, denom = 'urub') {
-    const meta = CURRENCY_META[denom];
-    if (!meta) return `${raw || 0} ${denom || ''}`.trim();
+    const meta = getDynamicCurrencyMeta(denom);
     if (meta.decimal === 0) {
       const n = Math.trunc(Number(raw || 0));
       return `${n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ${meta.sign}`;
@@ -132,13 +163,103 @@
 
   function getIssuedCurrencyMap() {
     const list = state.dashboard?.currencies || [];
-    return Object.fromEntries(list.map((c) => [c.token_id, c]));
+    return Object.fromEntries(list.map((c) => [String(c.token_id || '').toLowerCase(), c]));
   }
 
   function getAvailableDenoms(includeBonus = true) {
     const issued = getIssuedCurrencyMap();
-    const list = CURRENCY_ORDER.filter((d) => (includeBonus || d !== 'ubonus') && issued[d]);
-    return list.length ? list : includeBonus ? ['urub'] : ['urub'];
+    const seen = new Set();
+    const list = [];
+    for (const d of CURRENCY_ORDER) {
+      if ((includeBonus || d !== 'ubonus') && issued[d]) {
+        seen.add(d);
+        list.push(d);
+      }
+    }
+    for (const key of Object.keys(issued)) {
+      if (!key || key === 'ufct' || seen.has(key)) continue;
+      if (!includeBonus && key === 'ubonus') continue;
+      seen.add(key);
+      list.push(key);
+    }
+    return list.length ? list : ['urub'];
+  }
+
+  function getMemberAccountDenoms(member, isChildView = false) {
+    const issued = getIssuedCurrencyMap();
+    const seen = new Set();
+    const out = [];
+    const add = (dn) => {
+      const k = String(dn || '').toLowerCase();
+      if (!k || k === 'ufct' || seen.has(k)) return;
+      seen.add(k);
+      out.push(k);
+    };
+    if (isChildView) {
+      add('urub');
+      add('ubonus');
+      for (const dn of CURRENCY_ORDER) {
+        if (issued[dn] || Number(member?.balances?.[dn] || 0) > 0) add(dn);
+      }
+    } else {
+      for (const dn of CURRENCY_ORDER) add(dn);
+    }
+    for (const dn of Object.keys(issued)) add(dn);
+    if (member && member.balances) {
+      for (const [dn, val] of Object.entries(member.balances)) {
+        if (Number(val || 0) > 0) add(dn);
+      }
+    }
+    return out;
+  }
+
+  function getMemberDenomBalance(member, denom) {
+    if (!member) return 0;
+    const k = String(denom || 'urub').toLowerCase();
+    if (member.balances && member.balances[k] !== undefined && member.balances[k] !== null) {
+      return Number(member.balances[k]);
+    }
+    if (k === 'urub') return Number(member.rub_balance_urub || 0);
+    if (k === 'ubonus') return Number(member.bonus_balance_ubonus || 0);
+    return 0;
+  }
+
+  function getMemberDenomIbanRaw(member, denom) {
+    if (!member) return '';
+    const k = String(denom || 'urub').toLowerCase();
+    const fromMap = member.ibans && member.ibans[k];
+    if (fromMap) return String(fromMap).replace(/\s+/g, '').toUpperCase();
+    if (k === 'urub' && member.iban) return String(member.iban).replace(/\s+/g, '').toUpperCase();
+    if (member.wallet_addr && window.FamilyBankQR && typeof window.FamilyBankQR.deriveFamilyIban === 'function') {
+      try {
+        const derived = window.FamilyBankQR.deriveFamilyIban(member.wallet_addr, k);
+        if (derived) return String(derived).replace(/\s+/g, '').toUpperCase();
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function accountAccentClass(denom) {
+    switch (String(denom || '').toLowerCase()) {
+      case 'uusd':
+        return 'accent-emerald';
+      case 'ueur':
+        return 'accent-violet';
+      case 'ubonus':
+        return 'accent-amber';
+      default:
+        return '';
+    }
+  }
+
+  function parseAccountHash(rawHash) {
+    const clean = String(rawHash || '').replace(/^#/, '');
+    const m = clean.match(/^account\/([^/]+)\/([^/?#]+)/i);
+    if (!m) return null;
+    return {
+      memberId: decodeURIComponent(m[1]),
+      denom: decodeURIComponent(m[2]).toLowerCase(),
+    };
   }
 
   function getConversionEntry(denom = 'urub') {
@@ -631,11 +752,31 @@
 
   async function initApp() {
     bindGlobalEvents();
-    window.addEventListener('hashchange', () => {
+    window.addEventListener('hashchange', async () => {
       const locPay = detectPayUrlFromLocation();
       if (locPay && state.dashboard?.user) {
         clearPayLocationBar(`#${state.screen || 'dashboard'}`);
         openQrConfirmFromUrl(locPay, false);
+        return;
+      }
+      if (!state.dashboard?.user) return;
+      const acc = parseAccountHash(window.location.hash);
+      if (acc) {
+        if (state.screen !== 'account' || state.accountView.memberId !== acc.memberId || state.accountView.denom !== acc.denom) {
+          await openAccountStatement(acc.memberId, acc.denom, { updateHash: false });
+        }
+        return;
+      }
+      const h = (window.location.hash || '').replace(/^#/, '');
+      if (SCREEN_META[h] && h !== 'account' && state.screen !== h) {
+        state.screen = h;
+        if (h === 'reports' && state.dashboard.user.role !== 'child') {
+          await loadReport();
+        } else if (h === 'transactions') {
+          await loadFilteredTxs();
+        }
+        renderChrome();
+        renderScreen();
       }
     });
     await loadAuthAndRoute();
@@ -683,11 +824,27 @@
       return;
     }
 
-    const hash = (window.location.hash || '').replace(/^#/, '');
-    if (SCREEN_META[hash]) state.screen = hash;
-    else state.screen = 'dashboard';
+    const rawHash = (window.location.hash || '').replace(/^#/, '');
+    const accRoute = parseAccountHash(rawHash);
+    if (accRoute) {
+      state.screen = 'account';
+      state.accountView.memberId = accRoute.memberId;
+      state.accountView.denom = accRoute.denom;
+      state.accountView.prevScreen = 'dashboard';
+    } else if (SCREEN_META[rawHash] && rawHash !== 'account') {
+      state.screen = rawHash;
+    } else {
+      state.screen = 'dashboard';
+    }
 
     await refreshDashboard();
+    if (state.screen === 'account') {
+      await loadAccountStatementTxs();
+    } else if (state.screen === 'transactions') {
+      await loadFilteredTxs();
+    } else if (state.screen === 'reports' && state.dashboard?.user?.role !== 'child') {
+      await loadReport();
+    }
     showAppShell();
 
     if (invalidIncomingErr) {
@@ -995,24 +1152,58 @@
     const d = state.dashboard;
     if (!d) return;
     const u = d.user;
+    const isAdmin = u.role === 'admin';
+    const isChild = u.role === 'child';
 
     document.getElementById('sidebar-bank-title').textContent = d.bank_name || 'Семейный банк';
-    document.getElementById('nav-item-treasury').hidden = u.role !== 'admin';
+    const navTreasury = document.getElementById('nav-item-treasury');
+    if (navTreasury) navTreasury.hidden = !isAdmin;
+    const navFamily = document.getElementById('nav-item-family');
+    if (navFamily) navFamily.hidden = isChild;
+    const navReports = document.getElementById('nav-item-reports');
+    if (navReports) navReports.hidden = isChild;
+
+    const lblDash = document.getElementById('nav-label-dashboard');
+    if (lblDash) lblDash.textContent = isAdmin ? 'Главная • Балансы' : 'Мой кошелёк';
+    const lblTx = document.getElementById('nav-label-transactions');
+    if (lblTx) lblTx.textContent = isChild ? 'Мои операции' : 'Лента транзакций';
+    const lblKids = document.getElementById('nav-label-kids');
+    if (lblKids) lblKids.textContent = isChild ? 'Бонусы и обмен' : 'Детский кабинет';
+
     document.getElementById('nav-family-badge').textContent = String((d.members || []).length);
     const openTasks = (d.tasks || []).filter((t) => t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted').length;
     const reviewTasks = (d.tasks || []).filter((t) => t.status === 'submitted').length;
     const tasksBadgeEl = document.getElementById('nav-tasks-badge');
     if (tasksBadgeEl) {
-      const badgeCount = u.role === 'child' ? openTasks : reviewTasks > 0 ? reviewTasks : openTasks;
+      const badgeCount = isChild ? openTasks : reviewTasks > 0 ? reviewTasks : openTasks;
       tasksBadgeEl.textContent = String(badgeCount);
     }
     document.getElementById('nav-kids-badge').textContent = String(openTasks);
 
     document.querySelectorAll('.nav-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.screen === state.screen);
+      const activeScreen = state.screen === 'account' ? (state.accountView.prevScreen || 'dashboard') : state.screen;
+      btn.classList.toggle('active', btn.dataset.screen === activeScreen);
     });
 
-    const [title, sub] = SCREEN_META[state.screen] || SCREEN_META.dashboard;
+    let [title, sub] = SCREEN_META[state.screen] || SCREEN_META.dashboard;
+    if (state.screen === 'dashboard') {
+      if (isAdmin) {
+        title = 'Центробанк • Главная';
+        sub = 'Управление денежной массой, личные счета и обзор семьи';
+      } else if (isChild) {
+        title = 'Детский кошелёк';
+        sub = 'Мои счета, задания с наградами, бонусы ★ и копилка с %';
+      } else {
+        title = 'Мой кошелёк';
+        sub = 'Личные счета, быстрые операции и обзор счетов семьи';
+      }
+    } else if (state.screen === 'transactions' && isChild) {
+      title = 'Мои операции';
+      sub = 'История поступлений, трат, переводов и бонусов по вашим счетам';
+    } else if (state.screen === 'kids' && isChild) {
+      title = 'Бонусы и обмен';
+      sub = 'Баланс бонусов ★ и конвертация в валюту по семейному курсу';
+    }
     document.getElementById('page-title').textContent = title;
     document.getElementById('page-subtitle').textContent = sub;
 
@@ -1044,6 +1235,9 @@
       case 'dashboard':
         root.innerHTML = renderDashboard();
         break;
+      case 'account':
+        root.innerHTML = renderAccountStatement();
+        break;
       case 'treasury':
         root.innerHTML = renderTreasury();
         break;
@@ -1070,8 +1264,208 @@
     }
   }
 
+  function renderRoleForbiddenCard(sectionTitle) {
+    return `
+      <div class="role-forbidden-card" data-testid="role-forbidden-card">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+          <span class="member-role-pill child">Детский кошелёк</span>
+          <strong style="font-size:17px;">Доступ ограничен</strong>
+        </div>
+        <p style="margin:0 0 14px;color:var(--text-secondary);font-size:13.5px;line-height:1.5;">
+          Раздел «${esc(sectionTitle)}» доступен только родителям. В детском кошельке вы можете просматривать свои счета, выполнять задания, обменивать бонусы ★ и копить в копилке с %.
+        </p>
+        <button type="button" class="btn btn-primary" data-action="go-screen" data-screen="dashboard">← Вернуться в «Мой кошелёк»</button>
+      </div>
+    `;
+  }
+
   function findMemberByAddr(addr) {
     return (state.dashboard?.members || []).find((m) => m.wallet_addr === addr);
+  }
+
+  function renderQuickActionsCard(isChild = false) {
+    return `
+      <div class="card">
+        <div class="card-header"><div class="card-title">Быстрые операции</div></div>
+        <div class="quick-actions-grid">
+          <div class="qa-qr-pair">
+            <button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-receive" data-testid="qa-qr-receive">
+              <div class="qa-icon" style="background:#e0f2fe;color:#0369a1;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                  <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                  <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+                  <path d="M14 14h3v3h-3z"></path>
+                  <path d="M20 14v7h-6"></path>
+                </svg>
+              </div>
+              <div>
+                <div class="qa-title">Получить по QR</div>
+                <div class="qa-desc">Счёт и ссылка</div>
+              </div>
+            </button>
+            <button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-scan" data-testid="qa-qr-scan">
+              <div class="qa-icon" style="background:#dcfce7;color:#15803d;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+                  <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+                  <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+                  <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+                  <line x1="4" y1="12" x2="20" y2="12"></line>
+                </svg>
+              </div>
+              <div>
+                <div class="qa-title">Сканировать QR</div>
+                <div class="qa-desc">Камера / фото</div>
+              </div>
+            </button>
+          </div>
+          <button type="button" class="qa-btn" data-action="open-transfer" data-testid="qa-transfer">
+            <div class="qa-icon" style="background:#dbeafe;color:#1d4ed8;">⇄</div>
+            <div class="qa-title">Перевод в семье</div>
+            <div class="qa-desc">По IBAN или имени</div>
+          </button>
+          <button type="button" class="qa-btn" data-action="open-expense" data-testid="qa-expense">
+            <div class="qa-icon" style="background:#ffe4e6;color:#be123c;">−₽</div>
+            <div class="qa-title">Записать трату</div>
+            <div class="qa-desc">${isChild ? 'Покупка из карманных' : 'Внешний расход'}</div>
+          </button>
+          ${
+            !isChild
+              ? `<button type="button" class="qa-btn" data-action="go-screen" data-screen="tasks">
+                   <div class="qa-icon" style="background:#fef3c7;color:#b45309;">★</div>
+                   <div class="qa-title">Задания и награды</div>
+                   <div class="qa-desc">Бонусы и RUB/USD/EUR</div>
+                 </button>
+                 <button type="button" class="qa-btn" data-action="go-screen" data-screen="piggy">
+                   <div class="qa-icon" style="background:#d1fae5;color:#047857;">%</div>
+                   <div class="qa-title">Копилки с %</div>
+                   <div class="qa-desc">Actual/365 Fixed</div>
+                 </button>`
+              : ''
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMyAccountsSection(me, isChild = false) {
+    if (!me) return '';
+    const denoms = getMemberAccountDenoms(me, isChild);
+    const issued = getIssuedCurrencyMap();
+    return `
+      <div style="margin-top:20px;">
+        <div class="section-heading-row">
+          <div>
+            <div class="card-title">Мои счета</div>
+            <div class="card-subtitle">Нажмите на любой счёт, чтобы открыть выписку, QR-код и операции по валюте</div>
+          </div>
+        </div>
+        <div class="my-accounts-grid" data-testid="my-accounts-list">
+          ${denoms
+            .map((dn) => {
+              const meta = getDynamicCurrencyMeta(dn);
+              const bal = getMemberDenomBalance(me, dn);
+              const ibanRaw = getMemberDenomIbanRaw(me, dn);
+              const ibanFmt = ibanRaw ? formatIban(ibanRaw) : '—';
+              const isIssued = Boolean(issued[dn]);
+              const accent = accountAccentClass(dn);
+              return `
+                <div class="account-card ${accent}" role="button" tabindex="0" data-action="open-account" data-member-id="${esc(me.id)}" data-denom="${esc(dn)}" data-own-account="${esc(dn)}" data-testid="account-card-${esc(me.id)}-${esc(dn)}">
+                  <div class="account-card-top">
+                    <div class="account-denom-badge">
+                      <span class="account-denom-icon">${esc(meta.sign)}</span>
+                      <div style="min-width:0;">
+                        <div class="account-denom-title">${esc(meta.symbol)} • ${esc(meta.name)}</div>
+                        <div class="account-denom-sub">${isIssued ? 'Активный счёт' : 'Не выпущена'}</div>
+                      </div>
+                    </div>
+                    <span class="account-open-hint">Выписка →</span>
+                  </div>
+                  <div class="account-balance-val num">${formatAmount(bal, dn)}</div>
+                  <div class="account-iban-box">
+                    <span class="account-iban-text mono">${esc(ibanFmt)}</span>
+                    ${
+                      ibanRaw
+                        ? `<button type="button" class="account-copy-iban-btn" data-action="copy-account-iban" data-iban="${esc(ibanFmt)}" data-testid="account-card-copy-iban-${esc(me.id)}-${esc(dn)}">Копировать</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMemberCard(m, currentUser, { includeAccountTestIds = true } = {}) {
+    const ib = selectedMemberIban(m);
+    const denoms = getMemberAccountDenoms(m, m.role === 'child');
+    const isSelf = m.id === currentUser.id;
+    const emitCardTestId = includeAccountTestIds && !isSelf;
+    return `
+      <div class="member-card ${isSelf ? 'active-profile' : ''}" data-testid="member-card-${esc(m.id)}">
+        <div class="member-top">
+          <span class="avatar-lg" style="background:${esc(m.accent_color || '#2563eb')};">${esc(m.avatar_key || 'СБ')}</span>
+          <div style="min-width:0;">
+            <div class="member-name">${esc(m.display_name)} <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span></div>
+            <div class="member-sub mono">${esc(shortAddr(m.wallet_addr))}</div>
+          </div>
+        </div>
+        <div class="member-balance-label">Текущий баланс</div>
+        <div class="member-balance-val num" data-testid="member-balance-${esc(m.id)}">${formatUrub(m.rub_balance_urub)}</div>
+        <div class="iban-box">
+          <div class="iban-box-head">
+            <span class="iban-box-label">IBAN (${esc(currencyMeta(ib.denom).code)})</span>
+            ${
+              ib.denoms.length > 1
+                ? `<div class="iban-denom-tabs">
+                    ${ib.denoms
+                      .map(
+                        (dn) => `<button type="button" class="iban-denom-btn ${dn === ib.denom ? 'active' : ''}" data-action="select-member-iban-denom" data-member-id="${esc(m.id)}" data-denom="${esc(dn)}" data-testid="member-iban-denom-${esc(m.id)}-${esc(dn)}">${esc(currencyMeta(dn).code)}</button>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </div>
+          <div class="iban-code mono" data-testid="member-iban-${esc(m.id)}">${esc(ib.formatted)}</div>
+          <button type="button" class="btn btn-outline btn-xs iban-copy-btn" data-action="copy-iban" data-iban="${esc(ib.formatted)}" data-testid="copy-iban-${esc(m.id)}">Копировать IBAN</button>
+        </div>
+        <div class="member-accounts-list">
+          ${denoms
+            .map((dn) => {
+              const meta = getDynamicCurrencyMeta(dn);
+              const bal = getMemberDenomBalance(m, dn);
+              const ibanRaw = getMemberDenomIbanRaw(m, dn);
+              const ibanFmt = ibanRaw ? formatIban(ibanRaw) : '—';
+              return `
+                <div class="member-account-row" role="button" tabindex="0" data-action="open-account" data-member-id="${esc(m.id)}" data-denom="${esc(dn)}" ${emitCardTestId ? `data-testid="account-card-${esc(m.id)}-${esc(dn)}"` : ''}>
+                  <div class="member-account-left">
+                    <div class="member-account-top">
+                      <span class="member-account-code">${esc(meta.symbol)} (${esc(meta.sign)})</span>
+                      <span class="member-account-bal num" ${dn !== 'urub' ? `data-testid="member-bal-${esc(m.id)}-${esc(dn)}"` : ''}>${formatAmount(bal, dn)}</span>
+                    </div>
+                    <div class="member-account-iban mono">${esc(ibanFmt)}</div>
+                  </div>
+                  ${
+                    ibanRaw
+                      ? `<button type="button" class="account-copy-iban-btn" data-action="copy-account-iban" data-iban="${esc(ibanFmt)}" ${emitCardTestId ? `data-testid="account-card-copy-iban-${esc(m.id)}-${esc(dn)}"` : ''} title="Копировать IBAN">IBAN</button>`
+                      : ''
+                  }
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+        <div class="member-stats">
+          ${m.role === 'child' && m.daily_limit_urub > 0 ? `<div class="member-stat-row"><span>Лимит в день:</span><strong class="num">${formatUrub(m.daily_limit_urub)}</strong></div>` : ''}
+          ${isSelf ? `<div style="margin-top:6px;"><button type="button" class="btn btn-sm btn-outline" style="width:100%;" data-action="open-qr-receive" data-testid="member-qr-receive-${esc(m.id)}">Показать мой QR</button></div>` : ''}
+        </div>
+      </div>
+    `;
   }
 
   function renderDashboard() {
@@ -1079,20 +1473,195 @@
     const u = d.user;
     const members = d.members || [];
     const vaults = d.vaults || [];
-    const txs = (d.transactions || []).slice(0, 6);
+    const allTxs = d.transactions || [];
     const cfg = d.contract_config || {};
-    const me = members.find((m) => m.id === u.id) || { rub_balance_urub: 0, bonus_balance_ubonus: 0 };
-
+    const me = members.find((m) => m.id === u.id) || { id: u.id, display_name: u.display_name, role: u.role, wallet_addr: u.wallet_addr, rub_balance_urub: 0, bonus_balance_ubonus: 0, balances: {}, ibans: {} };
     const vaultsTotal = vaults.reduce((acc, v) => acc + Number(v.preview ? v.preview.total_with_interest : v.principal || 0), 0);
 
-    const cbPanel =
-      u.role === 'admin'
-        ? `
+    // -------------------------------------------------------------------------
+    // Role 3: Child — "Детский кошелёк" (child-wallet-view)
+    // -------------------------------------------------------------------------
+    if (u.role === 'child') {
+      const myTxs = allTxs.filter((tx) => tx.sender_addr === u.wallet_addr || tx.recipient_addr === u.wallet_addr).slice(0, 6);
+      const myVaults = vaults.filter((v) => v.owner === u.wallet_addr);
+      const myVaultsTotal = myVaults.reduce((acc, v) => acc + Number(v.preview ? v.preview.total_with_interest : v.principal || 0), 0);
+      const myVaultsPending = myVaults.reduce((acc, v) => acc + Number(v.preview ? v.preview.total_accrued_unpaid : v.accrued_unpaid || 0), 0);
+      const tasks = d.tasks || [];
+      const myActiveTasks = tasks.filter(
+        (t) => (t.status === 'open' && !t.assignee) || ((t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted') && t.assignee === u.wallet_addr)
+      );
+      const rubRate = getConversionEntry('urub');
+      const bonusNum = Number(rubRate.amount_per_bonus_num || 0);
+      const bonusDen = Number(rubRate.bonus_den || 1) || 1;
+      const bonusEquiv = bonusNum > 0 ? Math.floor(Number(me.bonus_balance_ubonus || 0) / bonusDen) * bonusNum : 0;
+
+      return `
+        <div data-testid="child-wallet-view">
+          <div class="hero-grid">
+            <div class="child-hero-card" data-testid="child-wallet-hero">
+              <div class="hero-label">
+                <span>Привет, ${esc(me.display_name)}! Твой детский кошелёк</span>
+                <span class="hero-chip">Ребёнок • PIN</span>
+              </div>
+              <div class="child-hero-balances">
+                <div class="child-hero-stat">
+                  <div class="child-hero-stat-label">Карманные деньги (₽)</div>
+                  <div class="child-hero-stat-val num">${formatUrub(me.rub_balance_urub)}</div>
+                </div>
+                <div class="child-hero-stat">
+                  <div class="child-hero-stat-label">Мои бонусы (★)</div>
+                  <div class="child-hero-stat-val num">${formatUbonus(me.bonus_balance_ubonus)}</div>
+                  ${bonusEquiv > 0 ? `<div style="font-size:11.5px;color:#d1fae5;margin-top:2px;">≈ ${formatUrub(bonusEquiv)} по курсу</div>` : ''}
+                </div>
+              </div>
+              ${
+                me.daily_limit_urub > 0
+                  ? `<div class="child-limit-box">Дневной лимит трат: <strong class="num">${formatUrub(me.daily_limit_urub)}</strong></div>`
+                  : ''
+              }
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;border:1px solid rgba(255,255,255,0.32);" data-action="open-qr-receive" data-testid="member-qr-receive-${esc(me.id)}">Показать мой QR</button>
+                <button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.22);" data-action="copy-addr" data-addr="${esc(u.wallet_addr)}">Мой адрес ${esc(shortAddr(u.wallet_addr))}</button>
+              </div>
+            </div>
+
+            ${renderQuickActionsCard(true)}
+          </div>
+
+          ${renderMyAccountsSection(me, true)}
+
+          <div class="child-widgets-grid">
+            <div class="child-widget-card tasks-accent" data-testid="child-tasks-widget">
+              <div>
+                <div class="card-title" style="font-size:15px;">Мои задания с наградами</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">
+                  ${myActiveTasks.length ? `Доступно и в работе: <strong class="num">${myActiveTasks.length}</strong>` : 'Сейчас нет активных заданий'}
+                </div>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" data-action="go-screen" data-screen="tasks">Открыть задания →</button>
+            </div>
+
+            <div class="child-widget-card bonus-accent" data-testid="child-convert-widget">
+              <div>
+                <div class="card-title" style="font-size:15px;">Конвертация бонусов ★</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">
+                  Доступно <strong class="num">${formatUbonus(me.bonus_balance_ubonus)}</strong>${bonusNum > 0 ? ` • 1 ★ = ${formatUrub(bonusNum)}` : ''}
+                </div>
+              </div>
+              <button type="button" class="btn btn-amber btn-sm" data-action="go-screen" data-screen="kids">Обменять бонусы →</button>
+            </div>
+
+            <div class="child-widget-card piggy-accent" data-testid="child-piggy-widget">
+              <div>
+                <div class="card-title" style="font-size:15px;">Моя копилка с %</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">
+                  ${myVaults.length ? `Накоплено <strong class="num">${formatUrub(myVaultsTotal)}</strong> (+${formatUrub(myVaultsPending)} %)` : 'Копилка ещё не открыта'}
+                </div>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" data-action="go-screen" data-screen="piggy">Открыть копилку →</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Мои последние операции</div>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="transactions">Все операции →</button>
+            </div>
+            ${myTxs.length ? myTxs.map((tx) => renderTxMiniRow(tx)).join('') : '<div style="color:var(--text-muted);font-size:13px;">Операций пока нет</div>'}
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // Role 2: Parent — "Мой кошелёк" (parent-wallet-view)
+    // -------------------------------------------------------------------------
+    if (u.role === 'parent') {
+      const myTxs = allTxs.filter((tx) => tx.sender_addr === u.wallet_addr || tx.recipient_addr === u.wallet_addr).slice(0, 6);
+      const myVaults = vaults.filter((v) => v.owner === u.wallet_addr);
+      const myVaultsTotal = myVaults.reduce((acc, v) => acc + Number(v.preview ? v.preview.total_with_interest : v.principal || 0), 0);
+      const pendingTasks = (d.tasks || []).filter((t) => t.status === 'submitted').length;
+
+      return `
+        <div data-testid="parent-wallet-view">
+          <div class="hero-grid">
+            <div class="parent-hero-card" data-testid="parent-wallet-hero">
+              <div class="hero-label">
+                <span>Мой личный кошелёк • ${esc(me.display_name)}</span>
+                <span class="hero-chip">Родитель</span>
+              </div>
+              <div class="hero-total num">${formatUrub(me.rub_balance_urub)}</div>
+              <div class="hero-metrics">
+                <div><div class="hero-metric-label">USD / EUR</div><div class="hero-metric-val num">${formatAmount(getMemberDenomBalance(me, 'uusd'), 'uusd')} • ${formatAmount(getMemberDenomBalance(me, 'ueur'), 'ueur')}</div></div>
+                <div><div class="hero-metric-label">Мои копилки</div><div class="hero-metric-val num">${formatUrub(myVaultsTotal)}</div></div>
+                <div><div class="hero-metric-label">Задания на проверке</div><div class="hero-metric-val num">${pendingTasks}</div></div>
+              </div>
+            </div>
+
+            ${renderQuickActionsCard(false)}
+          </div>
+
+          ${renderMyAccountsSection(me, false)}
+
+          <div class="two-col-grid" style="margin-top:20px;">
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">Мои последние операции</div>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="transactions">Все →</button>
+              </div>
+              ${myTxs.length ? myTxs.map((tx) => renderTxMiniRow(tx)).join('') : '<div style="color:var(--text-muted);font-size:13px;">Операций пока нет</div>'}
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">Активные копилки и задания</div>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="piggy">Копилки →</button>
+              </div>
+              ${
+                vaults.length
+                  ? vaults
+                      .map((v) => {
+                        const tot = v.preview ? v.preview.total_with_interest : v.principal;
+                        const pend = v.preview ? v.preview.total_accrued_unpaid : v.accrued_unpaid;
+                        return `<div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+                          <div><strong>${esc(v.title)}</strong><div style="font-size:12px;color:var(--text-muted);">Ставка ${(v.rate_bps / 100).toFixed(2)}% годовых</div></div>
+                          <div style="text-align:right;"><div class="num" style="font-weight:700;">${formatUrub(tot)}</div><div class="num" style="font-size:12px;color:var(--emerald-700);">+${formatUrub(pend)} %</div></div>
+                        </div>`;
+                      })
+                      .join('')
+                  : '<div style="color:var(--text-muted);font-size:13px;">Копилки ещё не созданы</div>'
+              }
+            </div>
+          </div>
+
+          <div class="parent-family-overview" data-testid="parent-family-overview">
+            <div class="card-header" style="margin-bottom:14px;">
+              <div>
+                <div class="card-title">Обзор счетов семьи</div>
+                <div class="card-subtitle">Нажмите на любой валютный счёт участника, чтобы открыть выписку или перевести средства</div>
+              </div>
+              <div class="family-total-pill">
+                <span>Сводный капитал семьи:</span>
+                <strong class="num" data-testid="family-grand-total">${formatUrub(Number(d.grand_total_urub || 0) + vaultsTotal)}</strong>
+              </div>
+            </div>
+            <div class="members-grid">
+              ${members.map((m) => renderMemberCard(m, u, { includeAccountTestIds: true })).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // Role 1: Admin — "Центробанк" (admin-wallet-view)
+    // -------------------------------------------------------------------------
+    const txs = allTxs.slice(0, 6);
+    const cbPanel = `
       <div class="card cb-strip-card" data-testid="dashboard-treasury-panel" style="margin-bottom:20px;">
         <div class="card-header" style="margin-bottom:10px;">
           <div>
             <div class="card-title">Центробанк • Управление денежной массой</div>
-            <div class="card-subtitle">Эмиссия urub (x/token), распределение семье и пополнение резервов family-core</div>
+            <div class="card-subtitle">Эмиссия валют (x/token), распределение семье и пополнение резервов family-core</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-amber btn-sm" data-action="go-screen" data-screen="treasury" data-testid="btn-open-mint">Выпустить ₽</button>
@@ -1104,172 +1673,225 @@
           <div class="kpi-card"><div class="kpi-label">Резерв % вкладов</div><div class="kpi-value num">${formatUrub(cfg.interest_reserve_urub)}</div></div>
           <div class="kpi-card"><div class="kpi-label">Пул бонусов / Выкуп</div><div class="kpi-value num">${formatUbonus(cfg.bonus_emission_pool_ubonus)} • ${formatUrub(cfg.bonus_redemption_reserve_urub)}</div></div>
         </div>
-      </div>`
-        : '';
+      </div>`;
 
     return `
-      <div class="role-banner ${u.role === 'admin' ? 'admin-mode' : u.role === 'child' ? 'child-mode' : ''}">
-        <span class="role-banner-badge">${roleLabel(u.role)}</span>
-        <span class="role-banner-text">Активный кошелёк: <strong class="mono">${esc(shortAddr(u.wallet_addr))}</strong>${me.iban_formatted ? ` • IBAN: <strong class="mono" data-testid="active-profile-iban">${esc(me.iban_formatted)}</strong> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-iban" data-iban="${esc(me.iban_formatted)}" data-testid="copy-active-iban">Копировать IBAN</button>` : ''} • Ваш баланс: <strong class="num">${formatUrub(me.rub_balance_urub)}</strong>${u.role === 'child' ? ` • Бонусы: <strong class="num">${formatUbonus(me.bonus_balance_ubonus)}</strong>` : ''}</span>
-      </div>
-
-      ${cbPanel}
-
-      <div class="hero-grid">
-        <div class="hero-balance-card">
-          <div class="hero-label">
-            <span>Сводный капитал семьи (on-chain)</span>
-            <span class="hero-chip">FirmaChain</span>
-          </div>
-          <div class="hero-total num" data-testid="family-grand-total">${formatUrub(Number(d.grand_total_urub || 0) + vaultsTotal)}</div>
-          <div class="hero-metrics">
-            <div><div class="hero-metric-label">На счетах семьи</div><div class="hero-metric-val num">${formatUrub(d.grand_total_urub)}</div></div>
-            <div><div class="hero-metric-label">В копилках с %</div><div class="hero-metric-val num">${formatUrub(vaultsTotal)}</div></div>
-            <div><div class="hero-metric-label">Участников</div><div class="hero-metric-val num">${members.length}</div></div>
-          </div>
+      <div data-testid="admin-wallet-view">
+        <div class="role-banner admin-mode">
+          <span class="role-banner-badge">${roleLabel(u.role)}</span>
+          <span class="role-banner-text">Активный кошелёк: <strong class="mono">${esc(shortAddr(u.wallet_addr))}</strong>${me.iban_formatted ? ` • IBAN: <strong class="mono" data-testid="active-profile-iban">${esc(me.iban_formatted)}</strong> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-iban" data-iban="${esc(me.iban_formatted)}" data-testid="copy-active-iban">Копировать IBAN</button>` : ''} • Ваш баланс: <strong class="num">${formatUrub(me.rub_balance_urub)}</strong></span>
         </div>
 
-        <div class="card">
-          <div class="card-header"><div class="card-title">Быстрые операции</div></div>
-          <div class="quick-actions-grid">
-            <div class="qa-qr-pair">
-              <button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-receive" data-testid="qa-qr-receive">
-                <div class="qa-icon" style="background:#e0f2fe;color:#0369a1;">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="3" y="3" width="7" height="7" rx="1"></rect>
-                    <rect x="14" y="3" width="7" height="7" rx="1"></rect>
-                    <rect x="3" y="14" width="7" height="7" rx="1"></rect>
-                    <path d="M14 14h3v3h-3z"></path>
-                    <path d="M20 14v7h-6"></path>
-                  </svg>
-                </div>
-                <div>
-                  <div class="qa-title">Получить по QR</div>
-                  <div class="qa-desc">Счёт и ссылка</div>
-                </div>
-              </button>
-              <button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-scan" data-testid="qa-qr-scan">
-                <div class="qa-icon" style="background:#dcfce7;color:#15803d;">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
-                    <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
-                    <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
-                    <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
-                    <line x1="4" y1="12" x2="20" y2="12"></line>
-                  </svg>
-                </div>
-                <div>
-                  <div class="qa-title">Сканировать QR</div>
-                  <div class="qa-desc">Камера / фото</div>
-                </div>
-              </button>
+        ${cbPanel}
+
+        <div class="hero-grid">
+          <div class="hero-balance-card">
+            <div class="hero-label">
+              <span>Сводный капитал семьи (on-chain)</span>
+              <span class="hero-chip">FirmaChain</span>
             </div>
-            <button type="button" class="qa-btn" data-action="open-transfer" data-testid="qa-transfer">
-              <div class="qa-icon" style="background:#dbeafe;color:#1d4ed8;">⇄</div>
-              <div class="qa-title">Перевод в семье</div>
-              <div class="qa-desc">x/bank.MsgSend</div>
-            </button>
-            <button type="button" class="qa-btn" data-action="open-expense" data-testid="qa-expense">
-              <div class="qa-icon" style="background:#ffe4e6;color:#be123c;">−₽</div>
-              <div class="qa-title">Записать трату</div>
-              <div class="qa-desc">Внешний расход</div>
-            </button>
-            <button type="button" class="qa-btn" data-action="go-screen" data-screen="tasks">
-              <div class="qa-icon" style="background:#fef3c7;color:#b45309;">★</div>
-              <div class="qa-title">Задания и награды</div>
-              <div class="qa-desc">Бонусы и RUB/USD/EUR</div>
-            </button>
-            <button type="button" class="qa-btn" data-action="go-screen" data-screen="piggy">
-              <div class="qa-icon" style="background:#d1fae5;color:#047857;">%</div>
-              <div class="qa-title">Копилки с %</div>
-              <div class="qa-desc">Actual/365 Fixed</div>
-            </button>
+            <div class="hero-total num" data-testid="family-grand-total">${formatUrub(Number(d.grand_total_urub || 0) + vaultsTotal)}</div>
+            <div class="hero-metrics">
+              <div><div class="hero-metric-label">На счетах семьи</div><div class="hero-metric-val num">${formatUrub(d.grand_total_urub)}</div></div>
+              <div><div class="hero-metric-label">В копилках с %</div><div class="hero-metric-val num">${formatUrub(vaultsTotal)}</div></div>
+              <div><div class="hero-metric-label">Участников</div><div class="hero-metric-val num">${members.length}</div></div>
+            </div>
+          </div>
+
+          ${renderQuickActionsCard(false)}
+        </div>
+
+        ${renderMyAccountsSection(me, false)}
+
+        <div class="card" style="margin-top:20px;">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Счета членов семьи</div>
+              <div class="card-subtitle">Актуальные балансы напрямую из узла FirmaChain • Нажмите на валютный счёт для открытия выписки</div>
+            </div>
+          </div>
+          <div class="members-grid">
+            ${members.map((m) => renderMemberCard(m, u, { includeAccountTestIds: true })).join('')}
+          </div>
+        </div>
+
+        <div class="two-col-grid" style="margin-top:20px;">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Последние операции</div>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="transactions">Все →</button>
+            </div>
+            ${txs.length ? txs.map((tx) => renderTxMiniRow(tx)).join('') : '<div style="color:var(--text-muted);font-size:13px;">Операций пока нет</div>'}
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Активные копилки</div>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="piggy">Открыть →</button>
+            </div>
+            ${
+              vaults.length
+                ? vaults
+                    .map((v) => {
+                      const tot = v.preview ? v.preview.total_with_interest : v.principal;
+                      const pend = v.preview ? v.preview.total_accrued_unpaid : v.accrued_unpaid;
+                      return `<div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+                        <div><strong>${esc(v.title)}</strong><div style="font-size:12px;color:var(--text-muted);">Ставка ${(v.rate_bps / 100).toFixed(2)}% годовых</div></div>
+                        <div style="text-align:right;"><div class="num" style="font-weight:700;">${formatUrub(tot)}</div><div class="num" style="font-size:12px;color:var(--emerald-700);">+${formatUrub(pend)} %</div></div>
+                      </div>`;
+                    })
+                    .join('')
+                : '<div style="color:var(--text-muted);font-size:13px;">Копилки ещё не созданы</div>'
+            }
           </div>
         </div>
       </div>
+    `;
+  }
 
-      <div class="card" style="margin-top:20px;">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Счета членов семьи</div>
-            <div class="card-subtitle">Актуальные балансы urub и ubonus напрямую из узла FirmaChain</div>
+  function renderAccountStatement() {
+    const d = state.dashboard;
+    const u = d.user;
+    const members = d.members || [];
+    const targetMemberId = state.accountView.memberId || u.id;
+    const targetDenom = String(state.accountView.denom || 'urub').toLowerCase();
+
+    if (u.role === 'child' && targetMemberId !== u.id) {
+      return renderRoleForbiddenCard('Выписка чужого счёта');
+    }
+
+    const member = members.find((m) => m.id === targetMemberId);
+    if (!member) {
+      return `
+        <div class="card" data-testid="account-statement-screen">
+          <h3 style="margin-top:0;">Счёт не найден</h3>
+          <button type="button" class="btn btn-primary" data-action="account-back" data-testid="account-back-btn">← Назад</button>
+        </div>
+      `;
+    }
+
+    const meta = getDynamicCurrencyMeta(targetDenom);
+    const balanceRaw = getMemberDenomBalance(member, targetDenom);
+    const ibanRaw = getMemberDenomIbanRaw(member, targetDenom);
+    const ibanFmt = ibanRaw ? formatIban(ibanRaw) : '—';
+    const isOwn = member.id === u.id;
+    const isAdmin = u.role === 'admin';
+    const isBonus = targetDenom === 'ubonus';
+    const denoms = getMemberAccountDenoms(member, member.role === 'child');
+
+    const payUrl = `${window.location.origin}/pay?v=1&to=${encodeURIComponent(ibanRaw || member.wallet_addr)}&currency=${encodeURIComponent(meta.symbol)}`;
+    const qrSvg =
+      window.FamilyBankQR && typeof window.FamilyBankQR.renderQrSvgHtml === 'function'
+        ? window.FamilyBankQR.renderQrSvgHtml(payUrl)
+        : '';
+
+    const txs = state.accountView.txs || [];
+    const cats = d.categories || [];
+    const catMap = Object.fromEntries(cats.map((c) => [c.category_id, c]));
+
+    return `
+      <div data-testid="account-statement-screen">
+        <div class="statement-nav-bar">
+          <button type="button" class="btn btn-outline btn-sm" data-action="account-back" data-testid="account-back-btn">← Назад</button>
+          <div class="chip-row">
+            ${denoms
+              .map((dn) => {
+                const dm = getDynamicCurrencyMeta(dn);
+                return `<button type="button" class="filter-chip ${dn === targetDenom ? 'active' : ''}" data-action="open-account" data-member-id="${esc(member.id)}" data-denom="${esc(dn)}">${esc(dm.symbol)} ${esc(dm.sign)}</button>`;
+              })
+              .join('')}
           </div>
         </div>
-        <div class="members-grid">
-          ${members
-            .map((m) => {
-              const ib = selectedMemberIban(m);
-              return `
-            <div class="member-card ${m.id === u.id ? 'active-profile' : ''}" data-testid="member-card-${esc(m.id)}">
-              <div class="member-top">
-                <span class="avatar-lg" style="background:${esc(m.accent_color || '#2563eb')};">${esc(m.avatar_key || 'СБ')}</span>
+
+        <div class="statement-top-grid">
+          <div class="statement-hero-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                <span class="avatar-lg" style="background:${esc(member.accent_color || '#2563eb')};">${esc(member.avatar_key || 'СБ')}</span>
                 <div style="min-width:0;">
-                  <div class="member-name">${esc(m.display_name)} <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span></div>
-                  <div class="member-sub mono">${esc(shortAddr(m.wallet_addr))}</div>
+                  <div style="font-weight:800;font-size:17px;" data-testid="account-owner-name">${esc(member.display_name)} <span class="member-role-pill ${esc(member.role)}">${roleLabel(member.role)}</span></div>
+                  <div style="font-size:12px;color:var(--text-muted);">${isOwn ? 'Ваш личный счёт' : 'Счёт члена семьи'}</div>
                 </div>
               </div>
-              <div class="member-balance-label">Текущий баланс</div>
-              <div class="member-balance-val num" data-testid="member-balance-${esc(m.id)}">${formatUrub(m.rub_balance_urub)}</div>
-              <div class="iban-box">
-                <div class="iban-box-head">
-                  <span class="iban-box-label">IBAN (${esc(currencyMeta(ib.denom).code)})</span>
+              <span class="member-role-pill ${isBonus ? 'admin' : 'parent'}" data-testid="account-currency-badge">${esc(meta.symbol)} ${esc(meta.sign)} • ${esc(meta.name)}</span>
+            </div>
+
+            <div>
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:2px;">Доступный баланс счёта (on-chain)</div>
+              <div class="statement-balance-big num" data-testid="account-balance">${formatAmount(balanceRaw, targetDenom)}</div>
+            </div>
+
+            <div class="statement-req-grid">
+              <div class="statement-req-box">
+                <div class="statement-req-label">Семейный IBAN (${esc(meta.symbol)})</div>
+                <div class="statement-req-val-row">
+                  <span class="statement-req-code mono" data-testid="account-iban">${esc(ibanFmt)}</span>
                   ${
-                    ib.denoms.length > 1
-                      ? `<div class="iban-denom-tabs">
-                          ${ib.denoms
-                            .map(
-                              (dn) => `<button type="button" class="iban-denom-btn ${dn === ib.denom ? 'active' : ''}" data-action="select-member-iban-denom" data-member-id="${esc(m.id)}" data-denom="${esc(dn)}" data-testid="member-iban-denom-${esc(m.id)}-${esc(dn)}">${esc(currencyMeta(dn).code)}</button>`
-                            )
-                            .join('')}
-                        </div>`
+                    ibanRaw
+                      ? `<button type="button" class="btn btn-outline btn-xs" data-action="copy-iban" data-iban="${esc(ibanFmt)}" data-testid="account-copy-iban-btn">Копировать</button>`
                       : ''
                   }
                 </div>
-                <div class="iban-code mono" data-testid="member-iban-${esc(m.id)}">${esc(ib.formatted)}</div>
-                <button type="button" class="btn btn-outline btn-xs iban-copy-btn" data-action="copy-iban" data-iban="${esc(ib.formatted)}" data-testid="copy-iban-${esc(m.id)}">Копировать IBAN</button>
               </div>
-              <div class="member-stats">
-                ${CURRENCY_ORDER.filter((dKey) => dKey !== 'urub' && (getIssuedCurrencyMap()[dKey] || (m.balances && m.balances[dKey]))).map((dKey) => {
-                  const meta = CURRENCY_META[dKey];
-                  const val = (m.balances && m.balances[dKey] !== undefined) ? m.balances[dKey] : (dKey === 'ubonus' ? m.bonus_balance_ubonus : 0);
-                  return `<div class="member-stat-row"><span>${esc(meta.symbol)}:</span><strong class="num" data-testid="member-bal-${esc(m.id)}-${esc(dKey)}">${formatAmount(val, dKey)}</strong></div>`;
-                }).join('')}
-                ${!getIssuedCurrencyMap().ubonus && !(m.balances && m.balances.ubonus) ? `<div class="member-stat-row"><span>Бонусы:</span><strong class="num">${formatUbonus(m.bonus_balance_ubonus)}</strong></div>` : ''}
-                ${m.role === 'child' && m.daily_limit_urub > 0 ? `<div class="member-stat-row"><span>Лимит в день:</span><strong class="num">${formatUrub(m.daily_limit_urub)}</strong></div>` : ''}
-                ${m.id === u.id ? `<div style="margin-top:6px;"><button type="button" class="btn btn-sm btn-outline" style="width:100%;" data-action="open-qr-receive" data-testid="member-qr-receive-${esc(m.id)}">Показать мой QR</button></div>` : ''}
+              <div class="statement-req-box">
+                <div class="statement-req-label">Кошелёк FirmaChain</div>
+                <div class="statement-req-val-row">
+                  <span class="statement-req-code mono" data-testid="account-wallet-addr">${esc(shortAddr(member.wallet_addr))}</span>
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="copy-addr" data-addr="${esc(member.wallet_addr)}">Копировать</button>
+                </div>
               </div>
-            </div>`;
-            })
-            .join('')}
-        </div>
-      </div>
+            </div>
 
-      <div class="two-col-grid" style="margin-top:20px;">
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">Последние операции</div>
-            <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="transactions">Все →</button>
+            <div class="account-actions-bar" data-testid="account-actions-bar">
+              <button type="button" class="btn btn-primary btn-sm" data-action="account-transfer" data-member-id="${esc(member.id)}" data-denom="${esc(targetDenom)}" data-iban="${esc(ibanFmt)}" data-testid="account-action-transfer">
+                ${isOwn ? '⇄ Перевести' : '⇄ Перевести на этот счёт'}
+              </button>
+              ${
+                isBonus
+                  ? `<button type="button" class="btn btn-amber btn-sm" data-action="account-convert" data-member-id="${esc(member.id)}" data-testid="account-action-convert">★ Обменять бонусы</button>`
+                  : isOwn
+                  ? `<button type="button" class="btn btn-outline btn-sm" data-action="account-expense" data-denom="${esc(targetDenom)}" data-testid="account-action-expense">− Записать трату</button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-outline btn-sm" data-action="account-qr" data-member-id="${esc(member.id)}" data-denom="${esc(targetDenom)}" data-testid="account-action-qr">Получить по QR</button>
+              ${
+                isAdmin
+                  ? `<button type="button" class="btn btn-amber btn-sm" data-action="account-mint" data-member-id="${esc(member.id)}" data-denom="${esc(targetDenom)}" data-testid="account-action-mint">+ Пополнить / Эмиссия</button>`
+                  : ''
+              }
+            </div>
           </div>
-          ${txs.length ? txs.map((tx) => renderTxMiniRow(tx)).join('') : '<div style="color:var(--text-muted);font-size:13px;">Операций пока нет</div>'}
+
+          <div class="statement-qr-card">
+            <div style="font-weight:700;font-size:13.5px;">Офлайн QR-код счёта (${esc(meta.symbol)})</div>
+            <div class="statement-qr-frame" data-testid="account-qr-code">${qrSvg}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35;">Отсканируйте камерой телефона для мгновенного перевода на этот счёт</div>
+            <button type="button" class="btn btn-outline btn-sm" style="width:100%;" data-action="copy-pay-url" data-url="${esc(payUrl)}" data-testid="account-copy-pay-url-btn">Скопировать ссылку на оплату</button>
+          </div>
         </div>
+
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Активные копилки</div>
-            <button type="button" class="btn btn-ghost btn-sm" data-action="go-screen" data-screen="piggy">Открыть →</button>
+            <div>
+              <div class="card-title">Выписка операций по счёту (${esc(meta.symbol)})</div>
+              <div class="card-subtitle">Нажмите на категорию или подпись операции, чтобы отредактировать её прямо из выписки</div>
+            </div>
+            <span class="num" style="font-size:12.5px;color:var(--text-muted);">Операций: ${txs.length}</span>
           </div>
           ${
-            vaults.length
-              ? vaults
-                  .map((v) => {
-                    const tot = v.preview ? v.preview.total_with_interest : v.principal;
-                    const pend = v.preview ? v.preview.total_accrued_unpaid : v.accrued_unpaid;
-                    return `<div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
-                      <div><strong>${esc(v.title)}</strong><div style="font-size:12px;color:var(--text-muted);">Ставка ${(v.rate_bps / 100).toFixed(2)}% годовых</div></div>
-                      <div style="text-align:right;"><div class="num" style="font-weight:700;">${formatUrub(tot)}</div><div class="num" style="font-size:12px;color:var(--emerald-700);">+${formatUrub(pend)} %</div></div>
-                    </div>`;
-                  })
-                  .join('')
-              : '<div style="color:var(--text-muted);font-size:13px;">Копилки ещё не созданы</div>'
+            state.accountView.loading
+              ? '<div style="padding:18px;color:var(--text-muted);">Загрузка выписки…</div>'
+              : state.accountView.error
+              ? `<div class="auth-alert err">${esc(state.accountView.error)}</div>`
+              : `<div class="tx-list" data-testid="account-tx-list">
+                  ${
+                    txs.length
+                      ? txs.map((tx) => renderTxRowHtml(tx, cats, catMap, { accountOwnerAddr: member.wallet_addr, accountDenom: targetDenom })).join('')
+                      : `<div class="account-tx-empty" data-testid="account-tx-empty">
+                           <div style="font-weight:700;margin-bottom:4px;">По этому счёту пока нет операций</div>
+                           <div style="font-size:12.5px;color:var(--text-muted);">Пополните счёт, выполните перевод или примите оплату по QR-коду выше.</div>
+                         </div>`
+                  }
+                </div>`
           }
         </div>
       </div>
@@ -1295,6 +1917,9 @@
 
   function renderTreasury() {
     const d = state.dashboard;
+    if (d.user.role === 'child') {
+      return renderRoleForbiddenCard('Центробанк • Эмиссия');
+    }
     if (d.user.role !== 'admin') {
       return `
         <div class="card" data-testid="treasury-forbidden">
@@ -1522,6 +2147,9 @@
 
   function renderFamily() {
     const d = state.dashboard;
+    if (d.user.role === 'child') {
+      return renderRoleForbiddenCard('Управление семьёй');
+    }
     const isAdmin = d.user.role === 'admin';
     const members = d.members || [];
     const invites = d.invites || [];
@@ -1590,6 +2218,32 @@
                     : `<span class="num" style="font-weight:700;">${formatUrub(m.rub_balance_urub)}</span>`
                 }
               </div>
+              <div class="family-accounts-strip">
+                ${getMemberAccountDenoms(m, m.role === 'child')
+                  .map((dn) => {
+                    const dm = getDynamicCurrencyMeta(dn);
+                    const bal = getMemberDenomBalance(m, dn);
+                    const ibanRaw = getMemberDenomIbanRaw(m, dn);
+                    const ibanFmt = ibanRaw ? formatIban(ibanRaw) : '—';
+                    return `
+                      <div class="member-account-row" role="button" tabindex="0" data-action="open-account" data-member-id="${esc(m.id)}" data-denom="${esc(dn)}" data-testid="account-card-${esc(m.id)}-${esc(dn)}">
+                        <div class="member-account-left">
+                          <div class="member-account-top">
+                            <span class="member-account-code">${esc(dm.symbol)} ${esc(dm.sign)}</span>
+                            <span class="member-account-bal num">${formatAmount(bal, dn)}</span>
+                          </div>
+                          <div class="member-account-iban mono">${esc(ibanFmt)}</div>
+                        </div>
+                        ${
+                          ibanRaw
+                            ? `<button type="button" class="account-copy-iban-btn" data-action="copy-account-iban" data-iban="${esc(ibanFmt)}" data-testid="account-card-copy-iban-${esc(m.id)}-${esc(dn)}" title="Копировать IBAN">IBAN</button>`
+                            : ''
+                        }
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
             </div>`;
             })
             .join('')}
@@ -1640,28 +2294,189 @@
     `;
   }
 
+  function renderTxRowHtml(tx, cats, catMap, opts = {}) {
+    const evIdx = Number(tx.event_index || 0);
+    const key = `${tx.tx_hash}_${tx.msg_index}_${evIdx}`;
+    const sender = findMemberByAddr(tx.sender_addr);
+    const rec = findMemberByAddr(tx.recipient_addr);
+    const signer = tx.updated_by_addr ? findMemberByAddr(tx.updated_by_addr) : null;
+    const cat = catMap[tx.category_id];
+    const isEditComment = state.editingCommentKey === key;
+    const isEditCat = state.editingCatKey === key;
+
+    const ownerAddr = opts.accountOwnerAddr || '';
+    const accountDenom = String(opts.accountDenom || '').toLowerCase();
+    let signPrefix = '';
+    let amtClass = 'transfer';
+    let displayAmountRaw = tx.amount_raw;
+    let displayDenom = tx.denom;
+
+    if (ownerAddr) {
+      if (tx.op_kind === 'bonus_convert' && accountDenom === 'ubonus') {
+        signPrefix = '−';
+        amtClass = 'expense';
+        const m = String(tx.onchain_memo || '').match(/(\d+)\s*★/);
+        if (m) {
+          displayAmountRaw = m[1];
+          displayDenom = 'ubonus';
+        }
+      } else if (tx.op_kind === 'expense' || tx.op_kind === 'burn' || tx.op_kind === 'vault_deposit') {
+        signPrefix = '−';
+        amtClass = 'expense';
+      } else if (tx.recipient_addr === ownerAddr && tx.sender_addr !== ownerAddr) {
+        signPrefix = '+';
+        amtClass = 'mint';
+      } else if (tx.sender_addr === ownerAddr && tx.recipient_addr !== ownerAddr) {
+        signPrefix = '−';
+        amtClass = 'expense';
+      } else if (tx.op_kind === 'emission' || tx.op_kind === 'bonus_reward' || tx.op_kind === 'task_reward' || tx.op_kind === 'interest_payout' || tx.op_kind === 'vault_withdraw' || tx.op_kind === 'bonus_convert') {
+        signPrefix = '+';
+        amtClass = 'mint';
+      }
+    } else {
+      const isOut = tx.op_kind === 'expense' || tx.op_kind === 'burn';
+      signPrefix = isOut ? '−' : '';
+      amtClass = isOut ? 'expense' : tx.op_kind === 'emission' || tx.op_kind === 'currency_create' || tx.op_kind === 'bonus_reward' || tx.op_kind === 'task_reward' ? 'mint' : 'transfer';
+    }
+
+    const recLabel = rec
+      ? rec.display_name
+      : tx.recipient_addr === 'external'
+      ? 'Внешняя трата'
+      : tx.recipient_addr === 'burned'
+      ? 'Сжигание токенов'
+      : shortAddr(tx.recipient_addr);
+    const senderLabel = sender
+      ? sender.display_name
+      : tx.sender_addr === 'treasury'
+      ? 'Центробанк (Казна)'
+      : shortAddr(tx.sender_addr);
+    const kindLabel = opKindLabel(tx.op_kind);
+    const memoText = String(tx.onchain_memo || '').trim();
+    const titleText = !memoText
+      ? kindLabel
+      : memoText === kindLabel || memoText.startsWith(`${kindLabel}:`)
+      ? memoText
+      : `${kindLabel}: ${memoText}`;
+    const amountDisplay =
+      tx.op_kind === 'rate_update'
+        ? `1 ★ = ${formatAmount(tx.amount_raw, tx.denom)}`
+        : signPrefix + formatAmount(displayAmountRaw, displayDenom);
+
+    return `
+      <div class="tx-row" data-testid="tx-row-${esc(key)}" data-op-kind="${esc(tx.op_kind)}">
+        <div class="tx-main">
+          <div class="tx-title">${esc(titleText)}</div>
+          <div class="tx-meta">
+            ${esc(senderLabel)} → ${esc(recLabel)}
+            • Блок #${tx.height} • ${formatDateTime(tx.block_time_utc)}
+          </div>
+        </div>
+
+        <div>
+          ${
+            isEditCat
+              ? `<select class="inline-input" data-action="save-cat" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-event-index="${evIdx}" data-version="${tx.version}" data-comment="${esc(tx.comment)}" data-testid="cat-select-${esc(key)}">
+                   <option value="">Без категории</option>
+                   ${cats.map((c) => `<option value="${esc(c.category_id)}" ${c.category_id === tx.category_id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+                 </select>`
+              : `<button type="button" class="cat-badge" data-action="edit-cat" data-key="${esc(key)}" data-testid="cat-badge-${esc(key)}">
+                   <span class="cat-dot" style="background:${esc(cat ? cat.color : '#94a3b8')};"></span>
+                   <span>${esc(cat ? cat.title : 'Без категории')}</span>
+                 </button>`
+          }
+        </div>
+
+        <div class="tx-comment-box">
+          ${
+            isEditComment
+              ? `<div class="inline-edit-group">
+                   <input class="inline-input" id="comment-inp-${esc(key)}" value="${esc(tx.comment || '')}" placeholder="Подпись / комментарий..." data-testid="comment-input-${esc(key)}" />
+                   <button type="button" class="btn btn-primary btn-sm" data-action="save-comment" data-key="${esc(key)}" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-event-index="${evIdx}" data-version="${tx.version}" data-cat="${esc(tx.category_id)}" data-testid="comment-save-${esc(key)}">OK</button>
+                 </div>`
+              : tx.comment
+              ? `<div class="tx-comment-wrap">
+                   <button type="button" class="tx-comment-text" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-display-${esc(key)}">${esc(tx.comment)}</button>
+                   ${tx.updated_by_addr ? `<div class="tx-signer" data-testid="comment-signer-${esc(key)}">Подписал: ${esc(signer ? signer.display_name : shortAddr(tx.updated_by_addr))}</div>` : ''}
+                 </div>`
+              : `<button type="button" class="tx-comment-empty" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-add-${esc(key)}">+ Подписать</button>`
+          }
+        </div>
+
+        <div class="tx-amount num ${amtClass}">
+          ${amountDisplay}
+        </div>
+      </div>`;
+  }
+
   function renderTransactions() {
     const d = state.dashboard;
+    const u = d.user;
+    const isChild = u.role === 'child';
+    const members = d.members || [];
     const cats = d.categories || [];
     const catMap = Object.fromEntries(cats.map((c) => [c.category_id, c]));
-    let txs = d.transactions || [];
-    if (state.txFilterKind !== 'all') {
-      txs = txs.filter((t) => t.op_kind === state.txFilterKind);
+
+    const effectiveMemberId = isChild ? u.id : state.txFilterMemberId;
+    const allDenoms = getMemberAccountDenoms(members.find((m) => m.id === effectiveMemberId) || members[0], false);
+
+    let txs = state.txFilteredList !== null ? state.txFilteredList : d.transactions || [];
+    if (state.txFilteredList === null) {
+      if (effectiveMemberId) {
+        const tm = members.find((m) => m.id === effectiveMemberId);
+        if (tm) txs = txs.filter((t) => t.sender_addr === tm.wallet_addr || t.recipient_addr === tm.wallet_addr);
+      }
+      if (state.txFilterDenom && state.txFilterDenom !== 'all') {
+        const td = state.txFilterDenom;
+        txs = txs.filter((t) => t.denom === td || (td === 'ubonus' && t.op_kind === 'bonus_convert'));
+      }
+      if (state.txFilterKind !== 'all') {
+        txs = txs.filter((t) => t.op_kind === state.txFilterKind);
+      }
+      if (state.txSearch.trim()) {
+        const q = state.txSearch.trim().toLowerCase();
+        txs = txs.filter(
+          (t) =>
+            (t.comment || '').toLowerCase().includes(q) ||
+            (t.onchain_memo || '').toLowerCase().includes(q) ||
+            (t.tx_hash || '').toLowerCase().includes(q) ||
+            (t.sender_addr || '').toLowerCase().includes(q) ||
+            (t.recipient_addr || '').toLowerCase().includes(q)
+        );
+      }
     }
-    if (state.txSearch.trim()) {
-      const q = state.txSearch.trim().toLowerCase();
-      txs = txs.filter(
-        (t) =>
-          (t.comment || '').toLowerCase().includes(q) ||
-          (t.onchain_memo || '').toLowerCase().includes(q) ||
-          (t.tx_hash || '').toLowerCase().includes(q)
-      );
-    }
+
+    const selectedMember = effectiveMemberId ? members.find((m) => m.id === effectiveMemberId) : null;
+    const showAccountStrip = Boolean(selectedMember && state.txFilterDenom && state.txFilterDenom !== 'all');
+    const stripDenom = state.txFilterDenom;
+    const stripMeta = showAccountStrip ? getDynamicCurrencyMeta(stripDenom) : null;
+    const stripIbanRaw = showAccountStrip ? getMemberDenomIbanRaw(selectedMember, stripDenom) : '';
+    const stripIbanFmt = stripIbanRaw ? formatIban(stripIbanRaw) : '—';
+    const stripBal = showAccountStrip ? getMemberDenomBalance(selectedMember, stripDenom) : 0;
 
     return `
       <div class="filters-bar">
-        <input class="filter-control filter-search" id="tx-search-input" placeholder="Поиск по комментарию или tx hash..." value="${esc(state.txSearch)}" />
-        <select class="filter-control" id="tx-kind-filter">
+        <input class="filter-control filter-search" id="tx-search-input" data-testid="tx-search-input" placeholder="Поиск по комментарию, адресу или tx hash..." value="${esc(state.txSearch)}" />
+        ${
+          !isChild
+            ? `<select class="filter-control" id="tx-member-filter" data-testid="tx-member-filter">
+                 <option value="" ${!state.txFilterMemberId ? 'selected' : ''}>Все участники</option>
+                 ${members.map((m) => `<option value="${esc(m.id)}" ${state.txFilterMemberId === m.id ? 'selected' : ''}>${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
+               </select>`
+            : `<select class="filter-control" id="tx-member-filter" data-testid="tx-member-filter" hidden>
+                 <option value="${esc(u.id)}" selected>${esc(u.display_name)}</option>
+               </select>`
+        }
+        <select class="filter-control" id="tx-denom-filter" data-testid="tx-denom-filter">
+          <option value="all" ${state.txFilterDenom === 'all' ? 'selected' : ''}>Все счета / валюты</option>
+          ${allDenoms
+            .map((dn) => {
+              const dm = getDynamicCurrencyMeta(dn);
+              return `<option value="${esc(dn)}" ${state.txFilterDenom === dn ? 'selected' : ''}>${esc(dm.symbol)} (${esc(dm.sign)})</option>`;
+            })
+            .join('')}
+        </select>
+        <select class="filter-control" id="tx-kind-filter" data-testid="tx-kind-filter">
           <option value="all" ${state.txFilterKind === 'all' ? 'selected' : ''}>Все операции</option>
           <option value="currency_create" ${state.txFilterKind === 'currency_create' ? 'selected' : ''}>Выпуск валют</option>
           <option value="emission" ${state.txFilterKind === 'emission' ? 'selected' : ''}>Эмиссия</option>
@@ -1674,95 +2489,31 @@
           <option value="bonus_convert" ${state.txFilterKind === 'bonus_convert' ? 'selected' : ''}>Конвертация бонусов</option>
           <option value="vault_deposit" ${state.txFilterKind === 'vault_deposit' ? 'selected' : ''}>Копилка</option>
         </select>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="tx-reset-filters" data-testid="tx-reset-filters-btn">Сбросить</button>
         <button type="button" class="btn btn-primary btn-sm" data-action="open-transfer" data-testid="qa-transfer">Перевод</button>
         <button type="button" class="btn btn-amber btn-sm" data-action="open-expense" data-testid="qa-expense">+ Трата</button>
       </div>
 
+      ${
+        showAccountStrip
+          ? `<div class="tx-account-strip">
+               <div>
+                 <strong>${esc(selectedMember.display_name)} • Счёт ${esc(stripMeta.symbol)} (${esc(stripMeta.sign)})</strong>
+                 <span style="margin-left:8px;">Баланс: <strong class="num">${formatAmount(stripBal, stripDenom)}</strong></span>
+                 <div class="mono" style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">IBAN: ${esc(stripIbanFmt)}</div>
+               </div>
+               <button type="button" class="btn btn-primary btn-sm" data-action="open-account" data-member-id="${esc(selectedMember.id)}" data-denom="${esc(stripDenom)}" data-testid="tx-open-account-btn">Открыть выписку счёта →</button>
+             </div>`
+          : ''
+      }
+
       <div class="card">
         <div class="tx-list" data-testid="tx-list">
           ${
-            txs.length
-              ? txs
-                  .map((tx) => {
-                    const evIdx = Number(tx.event_index || 0);
-                    const key = `${tx.tx_hash}_${tx.msg_index}_${evIdx}`;
-                    const sender = findMemberByAddr(tx.sender_addr);
-                    const rec = findMemberByAddr(tx.recipient_addr);
-                    const signer = tx.updated_by_addr ? findMemberByAddr(tx.updated_by_addr) : null;
-                    const cat = catMap[tx.category_id];
-                    const isEditComment = state.editingCommentKey === key;
-                    const isEditCat = state.editingCatKey === key;
-                    const isOut = tx.op_kind === 'expense' || tx.op_kind === 'burn';
-                    const amtClass = isOut ? 'expense' : tx.op_kind === 'emission' || tx.op_kind === 'currency_create' || tx.op_kind === 'bonus_reward' ? 'mint' : 'transfer';
-                    const recLabel = rec
-                      ? rec.display_name
-                      : tx.recipient_addr === 'external'
-                      ? 'Внешняя трата'
-                      : tx.recipient_addr === 'burned'
-                      ? 'Сжигание токенов'
-                      : shortAddr(tx.recipient_addr);
-                    const senderLabel = sender
-                      ? sender.display_name
-                      : tx.sender_addr === 'treasury'
-                      ? 'Центробанк (Казна)'
-                      : shortAddr(tx.sender_addr);
-                    const kindLabel = opKindLabel(tx.op_kind);
-                    const memoText = String(tx.onchain_memo || '').trim();
-                    const titleText = !memoText
-                      ? kindLabel
-                      : memoText === kindLabel || memoText.startsWith(`${kindLabel}:`)
-                      ? memoText
-                      : `${kindLabel}: ${memoText}`;
-                    const amountDisplay =
-                      tx.op_kind === 'rate_update'
-                        ? `1 ★ = ${formatAmount(tx.amount_raw, tx.denom)}`
-                        : (isOut ? '−' : '') + formatAmount(tx.amount_raw, tx.denom);
-                    return `
-                      <div class="tx-row" data-testid="tx-row-${esc(key)}" data-op-kind="${esc(tx.op_kind)}">
-                        <div class="tx-main">
-                          <div class="tx-title">${esc(titleText)}</div>
-                          <div class="tx-meta">
-                            ${esc(senderLabel)} → ${esc(recLabel)}
-                            • Блок #${tx.height} • ${formatDateTime(tx.block_time_utc)}
-                          </div>
-                        </div>
-
-                        <div>
-                          ${
-                            isEditCat
-                              ? `<select class="inline-input" data-action="save-cat" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-event-index="${evIdx}" data-version="${tx.version}" data-comment="${esc(tx.comment)}" data-testid="cat-select-${esc(key)}">
-                                   <option value="">Без категории</option>
-                                   ${cats.map((c) => `<option value="${esc(c.category_id)}" ${c.category_id === tx.category_id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
-                                 </select>`
-                              : `<button type="button" class="cat-badge" data-action="edit-cat" data-key="${esc(key)}" data-testid="cat-badge-${esc(key)}">
-                                   <span class="cat-dot" style="background:${esc(cat ? cat.color : '#94a3b8')};"></span>
-                                   <span>${esc(cat ? cat.title : 'Без категории')}</span>
-                                 </button>`
-                          }
-                        </div>
-
-                        <div class="tx-comment-box">
-                          ${
-                            isEditComment
-                              ? `<div class="inline-edit-group">
-                                   <input class="inline-input" id="comment-inp-${esc(key)}" value="${esc(tx.comment || '')}" placeholder="Подпись / комментарий..." data-testid="comment-input-${esc(key)}" />
-                                   <button type="button" class="btn btn-primary btn-sm" data-action="save-comment" data-key="${esc(key)}" data-tx-hash="${esc(tx.tx_hash)}" data-msg-index="${tx.msg_index}" data-event-index="${evIdx}" data-version="${tx.version}" data-cat="${esc(tx.category_id)}" data-testid="comment-save-${esc(key)}">OK</button>
-                                 </div>`
-                              : tx.comment
-                              ? `<div class="tx-comment-wrap">
-                                   <button type="button" class="tx-comment-text" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-display-${esc(key)}">${esc(tx.comment)}</button>
-                                   ${tx.updated_by_addr ? `<div class="tx-signer" data-testid="comment-signer-${esc(key)}">Подписал: ${esc(signer ? signer.display_name : shortAddr(tx.updated_by_addr))}</div>` : ''}
-                                 </div>`
-                              : `<button type="button" class="tx-comment-empty" data-action="edit-comment" data-key="${esc(key)}" data-testid="comment-add-${esc(key)}">+ Подписать</button>`
-                          }
-                        </div>
-
-                        <div class="tx-amount num ${amtClass}">
-                          ${amountDisplay}
-                        </div>
-                      </div>`;
-                  })
-                  .join('')
+            state.txFilterLoading
+              ? '<div style="padding:20px;text-align:center;color:var(--text-muted);">Загрузка операций…</div>'
+              : txs.length
+              ? txs.map((tx) => renderTxRowHtml(tx, cats, catMap, {})).join('')
               : '<div style="padding:20px;text-align:center;color:var(--text-muted);">Операций не найдено</div>'
           }
         </div>
@@ -1772,6 +2523,9 @@
 
   function renderReports() {
     const d = state.dashboard;
+    if (d.user.role === 'child') {
+      return renderRoleForbiddenCard('Отчёты и траты');
+    }
     const rep = state.reportData || { total_urub: 0, prev_total_urub: 0, excluded_internal_urub: 0, categories: [], members: [] };
     const members = d.members || [];
 
@@ -2384,8 +3138,51 @@
           state.taskFilter = 'all';
           state.taskChildFilter = '';
           state.txFilterKind = 'all';
+          state.txFilterMemberId = '';
+          state.txFilterDenom = 'all';
+          state.txFilteredList = null;
           state.txSearch = '';
+          state.accountView = { memberId: '', denom: 'urub', prevScreen: 'dashboard', txs: [], loading: false, error: '' };
+          state.qrReceive.targetMemberId = '';
           await loadAuthAndRoute();
+        } else if (action === 'copy-account-iban') {
+          e.stopPropagation();
+          await copyText(btn.dataset.iban || '', 'IBAN скопирован');
+        } else if (action === 'open-account') {
+          await openAccountStatement(btn.dataset.memberId, btn.dataset.denom);
+        } else if (action === 'account-back') {
+          const prev = state.accountView.prevScreen && state.accountView.prevScreen !== 'account' ? state.accountView.prevScreen : 'dashboard';
+          await navigate(prev);
+        } else if (action === 'account-transfer') {
+          const targetId = btn.dataset.memberId || '';
+          const denom = btn.dataset.denom || 'urub';
+          const ibanFmt = btn.dataset.iban || '';
+          const isOwn = targetId === state.dashboard?.user?.id;
+          openTransferModal({
+            denom,
+            toUserId: isOwn ? '' : targetId,
+            toIban: isOwn ? '' : ibanFmt,
+          });
+        } else if (action === 'account-expense') {
+          openExpenseModal({ denom: btn.dataset.denom || 'urub' });
+        } else if (action === 'account-convert') {
+          if (btn.dataset.memberId) state.selectedKidId = btn.dataset.memberId;
+          await navigate('kids');
+        } else if (action === 'account-qr') {
+          openQrReceiveModal({ denom: btn.dataset.denom || 'urub', memberId: btn.dataset.memberId || '' });
+        } else if (action === 'account-mint') {
+          const m = (state.dashboard?.members || []).find((x) => x.id === btn.dataset.memberId);
+          if (m) openAccountMintModal(m, btn.dataset.denom || 'urub');
+        } else if (action === 'copy-pay-url') {
+          await copyText(btn.dataset.url || '', 'Ссылка на оплату скопирована');
+        } else if (action === 'tx-reset-filters') {
+          state.txSearch = '';
+          state.txFilterKind = 'all';
+          state.txFilterMemberId = '';
+          state.txFilterDenom = 'all';
+          state.txFilteredList = null;
+          await loadFilteredTxs();
+          renderScreen();
         } else if (action === 'copy-active-address') {
           if (state.dashboard?.user?.wallet_addr) await copyText(state.dashboard.user.wallet_addr);
         } else if (action === 'copy-addr') {
@@ -2504,7 +3301,7 @@
         } else if (action === 'open-vault-withdraw') {
           openVaultWithdrawModal(btn.dataset.id);
         } else if (action === 'open-qr-receive') {
-          openQrReceiveModal();
+          openQrReceiveModal({ memberId: '' });
         } else if (action === 'open-qr-scan') {
           openQrScanModal(false);
         } else if (action === 'qr-set-recipient-mode') {
@@ -2560,6 +3357,15 @@
       const el = e.target;
       if (el.id === 'tx-kind-filter') {
         state.txFilterKind = el.value;
+        await loadFilteredTxs();
+        renderScreen();
+      } else if (el.id === 'tx-member-filter') {
+        state.txFilterMemberId = el.value;
+        await loadFilteredTxs();
+        renderScreen();
+      } else if (el.id === 'tx-denom-filter') {
+        state.txFilterDenom = el.value;
+        await loadFilteredTxs();
         renderScreen();
       } else if (el.id === 'convert-denom-select' || el.id === 'rate-denom-select') {
         state.convertDenom = el.value;
@@ -2597,11 +3403,24 @@
       }
     });
 
+    let txSearchTimer = null;
     document.addEventListener('input', (e) => {
       const el = e.target;
       if (el.id === 'tx-search-input') {
         state.txSearch = el.value;
-        renderScreen();
+        if (txSearchTimer) clearTimeout(txSearchTimer);
+        txSearchTimer = setTimeout(async () => {
+          const cursorPos = el.selectionStart;
+          await loadFilteredTxs();
+          renderScreen();
+          const nextInp = document.getElementById('tx-search-input');
+          if (nextInp) {
+            nextInp.focus();
+            if (typeof cursorPos === 'number') {
+              try { nextInp.setSelectionRange(cursorPos, cursorPos); } catch (_) {}
+            }
+          }
+        }, 180);
       } else if (el.id === 'convert-bonus-input') {
         const denom = state.convertDenom || 'urub';
         const entry = getConversionEntry(denom);
@@ -2806,6 +3625,8 @@
           closeModal();
           showToast(`Перевод ${formatAmount(amt, denom)} выполнен`);
           await refreshDashboard();
+          if (state.screen === 'account') await loadAccountStatementTxs();
+          else if (state.screen === 'transactions') await loadFilteredTxs();
           renderChrome();
           renderScreen();
         } else if (form.id === 'form-expense') {
@@ -2826,6 +3647,38 @@
           closeModal();
           showToast(`Трата ${formatAmount(amt, denom)} зафиксирована`);
           await refreshDashboard();
+          if (state.screen === 'account') await loadAccountStatementTxs();
+          else if (state.screen === 'transactions') await loadFilteredTxs();
+          renderChrome();
+          renderScreen();
+        } else if (form.id === 'form-account-mint') {
+          const denom = String(fd.get('denom') || 'urub').toLowerCase();
+          const toUserId = String(fd.get('to_user_id') || '');
+          const amt = parseCurrencyAmount(fd.get('amount'), denom);
+          if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
+          const issued = getIssuedCurrencyMap();
+          if (!issued[denom]) {
+            const meta = getDynamicCurrencyMeta(denom);
+            await api('/api/v1/treasury/currencies', {
+              method: 'POST',
+              body: { denom, symbol: meta.symbol, name: meta.name, initial_supply: 0 },
+            });
+          }
+          await api('/api/v1/treasury/mint', {
+            method: 'POST',
+            body: {
+              denom,
+              amount: amt,
+              amount_urub: denom === 'urub' ? amt : 0,
+              to_user_id: toUserId,
+              comment: fd.get('comment') || '',
+            },
+          });
+          closeModal();
+          showToast(`Начислено ${formatAmount(amt, denom)}`);
+          await refreshDashboard();
+          if (state.screen === 'account') await loadAccountStatementTxs();
+          else if (state.screen === 'transactions') await loadFilteredTxs();
           renderChrome();
           renderScreen();
         } else if (form.id === 'form-add-member') {
@@ -3028,12 +3881,83 @@
     });
   }
 
+  async function openAccountStatement(memberId, denom, { updateHash = true } = {}) {
+    const prev = state.screen !== 'account' ? state.screen : state.accountView.prevScreen || 'dashboard';
+    state.screen = 'account';
+    state.accountView.prevScreen = prev;
+    state.accountView.memberId = memberId;
+    state.accountView.denom = String(denom || 'urub').toLowerCase();
+    state.accountView.error = '';
+    if (updateHash) {
+      window.location.hash = `#account/${encodeURIComponent(memberId)}/${encodeURIComponent(state.accountView.denom)}`;
+    }
+    renderChrome();
+    renderScreen();
+    await loadAccountStatementTxs();
+    renderScreen();
+  }
+
+  async function loadAccountStatementTxs() {
+    const u = state.dashboard?.user;
+    if (!u) return;
+    const memberId = state.accountView.memberId || u.id;
+    const denom = state.accountView.denom || 'urub';
+    if (u.role === 'child' && memberId !== u.id) {
+      state.accountView.txs = [];
+      state.accountView.loading = false;
+      state.accountView.error = '';
+      return;
+    }
+    state.accountView.loading = true;
+    state.accountView.error = '';
+    try {
+      const params = new URLSearchParams({ member_id: memberId, denom });
+      const res = await api(`/api/v1/txs?${params.toString()}`);
+      state.accountView.txs = res.transactions || [];
+    } catch (err) {
+      state.accountView.error = err.message || 'Не удалось загрузить выписку';
+      state.accountView.txs = [];
+    } finally {
+      state.accountView.loading = false;
+    }
+  }
+
+  async function loadFilteredTxs() {
+    const u = state.dashboard?.user;
+    if (!u) return;
+    const hasFilter =
+      Boolean(state.txFilterMemberId) ||
+      (state.txFilterDenom && state.txFilterDenom !== 'all') ||
+      (state.txFilterKind && state.txFilterKind !== 'all') ||
+      Boolean(state.txSearch.trim());
+    if (!hasFilter) {
+      state.txFilteredList = null;
+      return;
+    }
+    state.txFilterLoading = true;
+    try {
+      const params = new URLSearchParams();
+      if (u.role !== 'child' && state.txFilterMemberId) params.set('member_id', state.txFilterMemberId);
+      if (state.txFilterDenom && state.txFilterDenom !== 'all') params.set('denom', state.txFilterDenom);
+      if (state.txFilterKind && state.txFilterKind !== 'all') params.set('op_kind', state.txFilterKind);
+      if (state.txSearch.trim()) params.set('q', state.txSearch.trim());
+      const res = await api(`/api/v1/txs?${params.toString()}`);
+      state.txFilteredList = res.transactions || [];
+    } catch (err) {
+      showToast(err.message || 'Ошибка фильтрации операций', 'error');
+    } finally {
+      state.txFilterLoading = false;
+    }
+  }
+
   async function navigate(screen) {
     if (!SCREEN_META[screen]) return;
     state.screen = screen;
     window.location.hash = `#${screen}`;
-    if (screen === 'reports') {
+    if (screen === 'reports' && state.dashboard?.user?.role !== 'child') {
       await loadReport();
+    } else if (screen === 'transactions') {
+      await loadFilteredTxs();
     }
     renderChrome();
     renderScreen();
@@ -3049,11 +3973,15 @@
       state.editingCatKey = null;
       showToast('Аннотация сохранена в SQLite WAL');
       await refreshDashboard();
+      if (state.screen === 'account') await loadAccountStatementTxs();
+      else if (state.screen === 'transactions') await loadFilteredTxs();
       renderScreen();
     } catch (err) {
       if (err.status === 409 && err.data && err.data.current) {
         showToast(`Конфликт версий (409): актуальный комментарий «${err.data.current.comment}» (v${err.data.current.version}). Обновите и сохраните снова.`, 'error');
         await refreshDashboard();
+        if (state.screen === 'account') await loadAccountStatementTxs();
+        else if (state.screen === 'transactions') await loadFilteredTxs();
         renderScreen();
       } else {
         showToast(err.message, 'error');
@@ -3226,12 +4154,17 @@
     updateTransferAmountCurrency(denom);
   }
 
-  function openTransferModal() {
+  function openTransferModal(opts = {}) {
     const others = (state.dashboard?.members || []).filter((m) => m.id !== state.dashboard.user.id);
     const denoms = getAvailableDenoms(true);
-    const first = others[0] || null;
-    const initialDenom = denoms[0] || 'urub';
-    const initialIban = first ? formatIban((first.ibans && first.ibans[initialDenom]) || first.iban || '') : '';
+    const prefDenom = opts.denom && denoms.includes(opts.denom) ? opts.denom : denoms[0] || 'urub';
+    const selectedOther = (opts.toUserId ? others.find((m) => m.id === opts.toUserId) : null) || others[0] || null;
+    const initialIban =
+      opts.toIban && opts.denom === prefDenom
+        ? opts.toIban
+        : selectedOther
+        ? formatIban((selectedOther.ibans && selectedOther.ibans[prefDenom]) || getMemberDenomIbanRaw(selectedOther, prefDenom) || selectedOther.iban || '')
+        : '';
     state.transferResolveSeq++;
     state.transferResolved = null;
     openModal(`
@@ -3245,13 +4178,13 @@
           <label>Получатель из семьи (быстрый выбор)</label>
           <select class="form-input" name="to_user_id" data-testid="transfer-to-select">
             <option value="">Ввести IBAN вручную…</option>
-            ${others.map((m, idx) => `<option value="${esc(m.id)}" ${idx === 0 ? 'selected' : ''}>${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
+            ${others.map((m) => `<option value="${esc(m.id)}" ${selectedOther && m.id === selectedOther.id ? 'selected' : ''}>${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
           </select>
         </div>
         <div class="form-field">
           <label>Валюта перевода</label>
           <select class="form-input" name="denom" data-testid="transfer-denom-select">
-            ${denoms.map((k) => `<option value="${esc(k)}">${esc(CURRENCY_META[k].label)}</option>`).join('')}
+            ${denoms.map((k) => `<option value="${esc(k)}" ${k === prefDenom ? 'selected' : ''}>${esc(getDynamicCurrencyMeta(k).label)}</option>`).join('')}
           </select>
         </div>
         <div class="form-field">
@@ -3274,17 +4207,19 @@
         </div>
       </form>
     `);
+    updateTransferAmountCurrency(prefDenom);
     const ibanInput = document.querySelector('[data-testid="transfer-iban-input"]');
     if (ibanInput && initialIban) {
       handleTransferIbanInput(ibanInput);
     } else {
-      setTransferIbanFeedback({ error: '', resolved: null, disableSubmit: !first });
+      setTransferIbanFeedback({ error: '', resolved: null, disableSubmit: !selectedOther });
     }
   }
 
-  function openExpenseModal() {
+  function openExpenseModal(opts = {}) {
     const cats = (state.dashboard?.categories || []).filter((c) => c.kind === 'expense');
     const denoms = getAvailableDenoms(false);
+    const prefDenom = opts.denom && denoms.includes(opts.denom) ? opts.denom : denoms[0] || 'urub';
     openModal(`
       <h3 style="margin-top:0;">Записать внешнюю трату</h3>
       <form id="form-expense">
@@ -3295,7 +4230,7 @@
         <div class="form-field">
           <label>Валюта</label>
           <select class="form-input" name="denom" data-testid="expense-denom-select">
-            ${denoms.map((k) => `<option value="${esc(k)}">${esc(CURRENCY_META[k].label)}</option>`).join('')}
+            ${denoms.map((k) => `<option value="${esc(k)}" ${k === prefDenom ? 'selected' : ''}>${esc(getDynamicCurrencyMeta(k).label)}</option>`).join('')}
           </select>
         </div>
         <div class="form-field">
@@ -3317,6 +4252,36 @@
           <button type="submit" class="btn btn-amber" data-testid="expense-submit-btn">Зафиксировать трату</button>
         </div>
       </form>
+    `);
+  }
+
+  function openAccountMintModal(member, denom) {
+    const meta = getDynamicCurrencyMeta(denom);
+    const issued = Boolean(getIssuedCurrencyMap()[denom]);
+    openModal(`
+      <div data-testid="account-mint-modal">
+        <h3 style="margin-top:0;">Пополнение / Эмиссия ${esc(meta.symbol)} (${esc(meta.sign)})</h3>
+        <p style="font-size:12.5px;color:var(--text-secondary);margin-top:-6px;">
+          Получатель: <strong>${esc(member.display_name)}</strong> (${roleLabel(member.role)})
+          ${!issued ? `<br><span style="color:var(--amber-700);">Валюта ${esc(meta.symbol)} ещё не выпущена — будет автоматически выпущена в FirmaChain перед зачислением.</span>` : ''}
+        </p>
+        <form id="form-account-mint">
+          <input type="hidden" name="denom" value="${esc(denom)}" />
+          <input type="hidden" name="to_user_id" value="${esc(member.id)}" />
+          <div class="form-field">
+            <label>Сумма (${esc(meta.symbol)} ${esc(meta.sign)})</label>
+            <input class="form-input num" name="amount" placeholder="${meta.decimal === 0 ? '50' : '5000.00'}" data-testid="account-mint-amount-input" required />
+          </div>
+          <div class="form-field">
+            <label>Комментарий</label>
+            <input class="form-input" name="comment" placeholder="Пополнение счёта ${esc(meta.symbol)}" data-testid="account-mint-comment-input" />
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
+            <button type="submit" class="btn btn-amber" data-testid="account-mint-submit-btn">${issued ? 'Выпустить и зачислить' : 'Выпустить валюту и зачислить'}</button>
+          </div>
+        </form>
+      </div>
     `);
   }
 
@@ -3602,7 +4567,11 @@
 
   function computeQrReceiveModel() {
     const qr = window.FamilyBankQR;
-    const active = getActiveMemberFull() || { display_name: 'Участник', role: 'parent', wallet_addr: '', login: 'user', accent_color: '#2563eb', avatar_key: 'СБ' };
+    const targetMember =
+      state.qrReceive.targetMemberId && state.dashboard?.members
+        ? state.dashboard.members.find((m) => m.id === state.qrReceive.targetMemberId)
+        : null;
+    const active = targetMember || getActiveMemberFull() || { display_name: 'Участник', role: 'parent', wallet_addr: '', login: 'user', accent_color: '#2563eb', avatar_key: 'СБ' };
     const cur = getCurrencyMeta(state.qrReceive.currency || 'RUB');
     const iban = (active.ibans && (active.ibans[cur.denom] || active.ibans[cur.code])) || (qr ? qr.deriveFamilyIban(active.wallet_addr, cur.code) : '');
     const formattedIban = qr ? qr.formatIbanGroups(iban) : iban;
@@ -3650,7 +4619,14 @@
     `;
   }
 
-  function openQrReceiveModal() {
+  function openQrReceiveModal(opts = {}) {
+    if (opts && Object.prototype.hasOwnProperty.call(opts, 'memberId')) {
+      state.qrReceive.targetMemberId = opts.memberId || '';
+    }
+    if (opts && opts.denom) {
+      const dm = getDynamicCurrencyMeta(opts.denom);
+      if (dm && dm.symbol) state.qrReceive.currency = dm.symbol;
+    }
     const model = computeQrReceiveModel();
     const curList = [];
     const seenCodes = new Set();

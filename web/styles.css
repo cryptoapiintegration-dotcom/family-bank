@@ -2826,3 +2826,573 @@ textarea {
     flex: 1 1 auto;
   }
 }
+
+/* ---------- Role Wallets, Clickable Currency Accounts & Account Statement (#account) ---------- */
+
+.section-heading-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.my-accounts-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.account-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-top: 3px solid var(--brand-600);
+  border-radius: var(--radius-lg);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  box-shadow: var(--shadow-xs);
+  min-width: 0;
+  text-align: left;
+}
+
+.account-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--brand-600);
+  box-shadow: var(--shadow-sm);
+}
+
+.account-card.accent-emerald {
+  border-top-color: var(--emerald-600);
+}
+
+.account-card.accent-emerald:hover {
+  border-color: var(--emerald-600);
+}
+
+.account-card.accent-violet {
+  border-top-color: #7c3aed;
+}
+
+.account-card.accent-violet:hover {
+  border-color: #7c3aed;
+}
+
+.account-card.accent-amber {
+  border-top-color: var(--amber-600);
+  background: linear-gradient(180deg, #fffdf7 0%, #ffffff 65%);
+}
+
+.account-card.accent-amber:hover {
+  border-color: var(--amber-600);
+}
+
+.account-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.account-denom-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.account-denom-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 15px;
+  flex-shrink: 0;
+  background: var(--brand-50);
+  color: var(--brand-700);
+}
+
+.account-card.accent-emerald .account-denom-icon {
+  background: var(--emerald-50);
+  color: var(--emerald-700);
+}
+
+.account-card.accent-violet .account-denom-icon {
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+
+.account-card.accent-amber .account-denom-icon {
+  background: var(--amber-100);
+  color: var(--amber-700);
+}
+
+.account-denom-title {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.account-denom-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.account-open-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand-600);
+  flex-shrink: 0;
+}
+
+.account-card.accent-emerald .account-open-hint {
+  color: var(--emerald-700);
+}
+
+.account-card.accent-amber .account-open-hint {
+  color: var(--amber-700);
+}
+
+.account-balance-val {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.account-iban-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.account-iban-text {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.account-copy-iban-btn {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+
+.account-copy-iban-btn:hover {
+  border-color: var(--brand-600);
+  color: var(--brand-700);
+  background: var(--brand-50);
+}
+
+/* Compact currency accounts inside member cards & #family */
+.member-accounts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--bg-muted);
+}
+
+.member-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  transition: all 0.12s ease;
+  min-width: 0;
+}
+
+.member-account-row:hover {
+  border-color: var(--brand-600);
+  background: var(--brand-50);
+}
+
+.member-account-left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.member-account-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.member-account-code {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.member-account-bal {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.member-account-iban {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.family-accounts-strip {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+/* Parent Wallet Mode ("Мой кошелёк") */
+.parent-hero-card {
+  background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 62%, #1d4ed8 100%);
+  color: #ffffff;
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: var(--shadow-md);
+  min-width: 0;
+}
+
+.parent-family-overview {
+  margin-top: 20px;
+  padding: 18px 20px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.family-total-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* Child Wallet Mode ("Детский кошелёк") */
+.child-hero-card {
+  background: linear-gradient(135deg, #065f46 0%, #059669 55%, #0d9488 100%);
+  color: #ffffff;
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  box-shadow: var(--shadow-md);
+  min-width: 0;
+}
+
+.child-hero-balances {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.child-hero-stat {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 13px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.child-hero-stat-label {
+  font-size: 12px;
+  color: #d1fae5;
+  font-weight: 600;
+}
+
+.child-hero-stat-val {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  margin-top: 2px;
+}
+
+.child-limit-box {
+  background: rgba(6, 78, 59, 0.36);
+  border: 1px solid rgba(167, 243, 208, 0.28);
+  border-radius: 11px;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #ecfdf5;
+}
+
+.child-widgets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.child-widget-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: var(--shadow-xs);
+  min-width: 0;
+}
+
+.child-widget-card.tasks-accent {
+  border-top: 3px solid var(--brand-600);
+}
+
+.child-widget-card.bonus-accent {
+  border-top: 3px solid var(--amber-600);
+  background: linear-gradient(180deg, #fffdf7 0%, #ffffff 70%);
+}
+
+.child-widget-card.piggy-accent {
+  border-top: 3px solid var(--emerald-600);
+  background: linear-gradient(180deg, #f4fdf8 0%, #ffffff 70%);
+}
+
+.role-forbidden-card {
+  background: var(--bg-surface);
+  border: 1px solid #a7f3d0;
+  border-left: 5px solid var(--emerald-600);
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  box-shadow: var(--shadow-sm);
+  max-width: 680px;
+}
+
+/* Account Statement Screen (#account) */
+.statement-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.statement-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(0, 0.82fr);
+  gap: 16px;
+  margin-bottom: 16px;
+  align-items: stretch;
+}
+
+.statement-hero-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  box-shadow: var(--shadow-xs);
+  min-width: 0;
+}
+
+.statement-balance-big {
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.statement-req-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.statement-req-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  padding: 9px 12px;
+  min-width: 0;
+}
+
+.statement-req-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.statement-req-val-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.statement-req-code {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  word-break: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.account-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--bg-muted);
+}
+
+.statement-qr-card {
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+  gap: 10px;
+  box-shadow: var(--shadow-xs);
+  min-width: 0;
+}
+
+.statement-qr-frame {
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 7px;
+  box-shadow: var(--shadow-xs);
+  width: 100%;
+  max-width: 166px;
+  aspect-ratio: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.statement-qr-frame svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  shape-rendering: crispEdges;
+}
+
+.account-tx-empty {
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+/* Transactions Account Strip */
+.tx-account-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(90deg, #eff6ff 0%, #ecfdf5 100%);
+  border: 1px solid #93c5fd;
+  font-size: 12.5px;
+}
+
+@media (max-width: 1120px) {
+  .my-accounts-grid,
+  .family-accounts-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .statement-top-grid,
+  .child-widgets-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 860px) {
+  .statement-req-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 540px) {
+  .my-accounts-grid,
+  .family-accounts-strip,
+  .child-hero-balances {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .parent-family-overview {
+    padding: 14px 12px 10px;
+  }
+  .statement-hero-card,
+  .statement-qr-card,
+  .parent-hero-card,
+  .child-hero-card {
+    padding: 15px 14px;
+  }
+  .statement-balance-big {
+    font-size: 26px;
+  }
+  .account-actions-bar .btn {
+    flex: 1 1 calc(50% - 6px);
+  }
+}

@@ -337,6 +337,21 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "list currencies: "+err.Error())
 		return
 	}
+	for _, c := range currencies {
+		dn := strings.ToLower(strings.TrimSpace(c.TokenID))
+		if dn == "" || dn == "ufct" {
+			continue
+		}
+		if _, exists := totalSupplyByDenom[dn]; exists {
+			continue
+		}
+		sup, sErr := s.chain.TotalSupply(ctx, dn)
+		if sErr != nil {
+			writeError(w, http.StatusBadGateway, "chain total supply ("+dn+"): "+sErr.Error())
+			return
+		}
+		totalSupplyByDenom[dn] = sup
+	}
 	tasks, err := s.queryTasks(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "contract tasks: "+err.Error())
@@ -347,7 +362,18 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "contract vaults: "+err.Error())
 		return
 	}
-	txs, err := s.store.ListLedger(ctx, 200)
+	txFilter := LedgerFilter{Limit: 200}
+	if cur.Role == "child" {
+		txFilter.Addr = cur.WalletAddr
+		filteredVaults := make([]VaultWithPreview, 0, len(vaults))
+		for _, v := range vaults {
+			if v.Owner == cur.WalletAddr {
+				filteredVaults = append(filteredVaults, v)
+			}
+		}
+		vaults = filteredVaults
+	}
+	txs, err := s.store.ListLedgerFiltered(ctx, txFilter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "list ledger: "+err.Error())
 		return
@@ -993,13 +1019,108 @@ func (s *Server) handleTreasuryFundReserve(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	qParams := r.URL.Query()
+
 	limit := 200
-	if l := r.URL.Query().Get("limit"); l != "" {
+	if l := strings.TrimSpace(qParams.Get("limit")); l != "" {
 		if n, err := strconv.Atoi(l); err == nil && n > 0 {
+			if n > 500 {
+				n = 500
+			}
 			limit = n
 		}
 	}
-	entries, err := s.store.ListLedger(r.Context(), limit)
+
+	rawIBAN := strings.TrimSpace(qParams.Get("iban"))
+	memberID := strings.TrimSpace(qParams.Get("member_id"))
+	addrParam := strings.TrimSpace(qParams.Get("addr"))
+	denomParam := strings.ToLower(strings.TrimSpace(qParams.Get("denom")))
+	if denomParam == "all" {
+		denomParam = ""
+	}
+	opKind := strings.TrimSpace(qParams.Get("op_kind"))
+	if opKind == "all" {
+		opKind = ""
+	}
+	searchQ := strings.TrimSpace(qParams.Get("q"))
+
+	var filterAddr, filterDenom string
+	filterDenom = denomParam
+
+	if rawIBAN != "" {
+		resolved, err := s.resolveFamilyIBAN(ctx, rawIBAN)
+		if err != nil {
+			if errors.Is(err, ErrIBANFormat) || errors.Is(err, ErrIBANChecksum) {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if errors.Is(err, ErrNotFound) {
+				writeError(w, http.StatusNotFound, "счёт с указанным IBAN не найден в семье")
+				return
+			}
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		if cur.Role == "child" && (resolved.WalletAddr != cur.WalletAddr || resolved.UserID != cur.ID) {
+			writeError(w, http.StatusForbidden, "ребёнку доступен просмотр выписки только по собственным счетам")
+			return
+		}
+		if denomParam != "" && denomParam != resolved.Denom {
+			writeError(w, http.StatusBadRequest, "указанная валюта не совпадает с валютой IBAN")
+			return
+		}
+		if memberID != "" && memberID != resolved.UserID {
+			writeError(w, http.StatusBadRequest, "указанный участник не совпадает с владельцем IBAN")
+			return
+		}
+		if addrParam != "" && addrParam != resolved.WalletAddr {
+			writeError(w, http.StatusBadRequest, "указанный адрес не совпадает с владельцем IBAN")
+			return
+		}
+		filterAddr = resolved.WalletAddr
+		filterDenom = resolved.Denom
+	} else {
+		if memberID != "" {
+			if cur.Role == "child" && memberID != cur.ID {
+				writeError(w, http.StatusForbidden, "ребёнку доступен просмотр операций только по своим счетам")
+				return
+			}
+			u, err := s.store.GetUserByID(ctx, memberID)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					writeError(w, http.StatusNotFound, "участник семьи не найден")
+					return
+				}
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if addrParam != "" && addrParam != u.WalletAddr {
+				writeError(w, http.StatusBadRequest, "указанный адрес не совпадает с выбранным участником")
+				return
+			}
+			filterAddr = u.WalletAddr
+		} else if addrParam != "" {
+			if cur.Role == "child" && addrParam != cur.WalletAddr {
+				writeError(w, http.StatusForbidden, "ребёнку доступен просмотр операций только по своим счетам")
+				return
+			}
+			filterAddr = addrParam
+		}
+	}
+
+	if cur.Role == "child" && filterAddr == "" {
+		filterAddr = cur.WalletAddr
+	}
+
+	entries, err := s.store.ListLedgerFiltered(ctx, LedgerFilter{
+		Addr:   filterAddr,
+		Denom:  filterDenom,
+		OpKind: opKind,
+		Query:  searchQ,
+		Limit:  limit,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1475,6 +1596,10 @@ func (s *Server) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
+	if cur.Role == "child" {
+		writeError(w, http.StatusForbidden, "отчёты и аналитика доступны только родителям")
+		return
+	}
 	period := r.URL.Query().Get("period")
 	slice := r.URL.Query().Get("slice")
 	memberID := r.URL.Query().Get("member_id")
@@ -2060,10 +2185,21 @@ func (s *Server) handleConvertBonus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListVaults(w http.ResponseWriter, r *http.Request) {
-	vaults, err := s.queryVaultsWithPreview(r.Context())
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	vaults, err := s.queryVaultsWithPreview(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if cur.Role == "child" {
+		filtered := make([]VaultWithPreview, 0, len(vaults))
+		for _, v := range vaults {
+			if v.Owner == cur.WalletAddr {
+				filtered = append(filtered, v)
+			}
+		}
+		vaults = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"vaults": vaults})
 }

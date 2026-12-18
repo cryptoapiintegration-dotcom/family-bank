@@ -278,6 +278,182 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
     await page.setViewportSize({ width: 400, height: 850 });
     await page.getByTestId('nav-dashboard').click();
     await captureStep(page, '10-mobile-dashboard.png', externalRequests);
+
+    // -------------------------------------------------------------------------
+    // Scenario 8: Role wallets (Admin "Центробанк"), clickable accounts,
+    // account statement (#account), inline mint/category/comment & tx filters
+    // -------------------------------------------------------------------------
+    await page.setViewportSize({ width: 1440, height: 920 });
+    await page.getByTestId('nav-dashboard').click();
+    await expect(page.getByTestId('admin-wallet-view')).toBeVisible();
+    await expect(page.getByTestId('dashboard-treasury-panel')).toBeVisible();
+    await expect(page.getByTestId('my-accounts-list')).toBeVisible();
+
+    const adminRubCard = page.locator('[data-own-account="urub"]');
+    await expect(adminRubCard).toBeVisible();
+    const adminRubCardTestId = await adminRubCard.getAttribute('data-testid');
+    const adminId = adminRubCardTestId.replace(/^account-card-/, '').replace(/-urub$/, '');
+    await captureStep(page, '11-role-admin-wallet.png', externalRequests);
+
+    // Clicking copy IBAN button inside card must NOT navigate away
+    await page.getByTestId(`account-card-copy-iban-${adminId}-urub`).click();
+    await expect(page.getByTestId('admin-wallet-view')).toBeVisible();
+
+    // Click admin RUB account card -> Account Statement Screen (#account)
+    await adminRubCard.click();
+    await expect(page.getByTestId('account-statement-screen')).toBeVisible();
+    await expect(page.getByTestId('account-owner-name')).toContainText('Алексей');
+    await expect(page.getByTestId('account-currency-badge')).toContainText('RUB');
+    await expect(page.getByTestId('account-balance')).toContainText('35 000.00 ₽');
+    await expect(page.getByTestId('account-iban')).toContainText('FB');
+    await expect(page.getByTestId('account-qr-code').locator('svg')).toBeVisible();
+    await expect(page.getByTestId('account-action-mint')).toBeVisible();
+    await expect(page.getByTestId('account-tx-list')).toBeVisible();
+
+    // Quick mint directly from account statement (+1000.00 RUB -> 36 000.00 ₽)
+    await page.getByTestId('account-action-mint').click();
+    await page.getByTestId('account-mint-amount-input').fill('1000');
+    await page.getByTestId('account-mint-comment-input').fill('Пополнение из выписки');
+    await page.getByTestId('account-mint-submit-btn').click();
+    await expect(page.getByTestId('account-balance')).toContainText('36 000.00 ₽');
+
+    // Inline comment + category edit directly inside account statement and verify reload persistence
+    const firstAccRow = page.getByTestId('account-tx-list').locator('[data-testid^="tx-row-"]').first();
+    await expect(firstAccRow).toBeVisible();
+    const firstAccKey = (await firstAccRow.getAttribute('data-testid')).replace(/^tx-row-/, '');
+
+    await page.getByTestId(`cat-badge-${firstAccKey}`).click();
+    const catSelect = page.getByTestId(`cat-select-${firstAccKey}`);
+    await expect(catSelect).toBeVisible();
+    const nonEmptyCatVal = await catSelect.locator('option:not([value=""])').first().getAttribute('value');
+    await catSelect.selectOption(nonEmptyCatVal);
+    await expect(page.getByTestId(`cat-badge-${firstAccKey}`)).toBeVisible();
+
+    const accSignature = 'Подписано прямо из выписки счёта';
+    const accCommentTrigger = page.locator(`[data-testid="comment-add-${firstAccKey}"], [data-testid="comment-display-${firstAccKey}"]`);
+    await accCommentTrigger.click();
+    await page.getByTestId(`comment-input-${firstAccKey}`).fill(accSignature);
+    await page.getByTestId(`comment-save-${firstAccKey}`).click();
+    await expect(page.getByTestId(`comment-display-${firstAccKey}`)).toHaveText(accSignature);
+    await expect(page.getByTestId(`comment-signer-${firstAccKey}`)).toContainText('Подписал: Алексей');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByTestId('account-statement-screen')).toBeVisible();
+    await expect(page.getByTestId(`comment-display-${firstAccKey}`)).toHaveText(accSignature);
+    await captureStep(page, '12-account-statement-admin.png', externalRequests);
+
+    // Mobile account statement check (400x850)
+    await page.setViewportSize({ width: 400, height: 850 });
+    await captureStep(page, '13-mobile-account-statement.png', externalRequests);
+    await page.setViewportSize({ width: 1440, height: 920 });
+
+    // Transactions filters (tx-member-filter + tx-denom-filter + tx-open-account-btn)
+    await page.getByTestId('nav-transactions').click();
+    await expect(page.getByTestId('tx-member-filter')).toBeVisible();
+    await expect(page.getByTestId('tx-denom-filter')).toBeVisible();
+    await page.getByTestId('tx-member-filter').selectOption(mariaOptionVal);
+    await page.getByTestId('tx-denom-filter').selectOption('urub');
+    await expect(page.getByTestId('tx-open-account-btn')).toBeVisible();
+    await expect(page.getByTestId('tx-list')).toContainText('Семейный бюджет Марии');
+    await captureStep(page, '14-transactions-filtered.png', externalRequests);
+
+    // -------------------------------------------------------------------------
+    // Scenario 9: Parent role ("Мой кошелёк") — Maria
+    // -------------------------------------------------------------------------
+    const parentCtx = await browser.newContext({ viewport: { width: 1440, height: 920 } });
+    const parentPage = await parentCtx.newPage();
+    attachNetworkGuard(parentPage, externalRequests);
+    try {
+      await parentPage.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
+      await parentPage.getByTestId('auth-login-input').fill('maria');
+      await parentPage.getByTestId('auth-password-input').fill('password123');
+      await parentPage.getByTestId('auth-login-submit').click();
+
+      await expect(parentPage.getByTestId('session-user-name')).toHaveText('Мария');
+      await expect(parentPage.getByTestId('parent-wallet-view')).toBeVisible();
+      await expect(parentPage.getByTestId('parent-wallet-hero')).toBeVisible();
+      await expect(parentPage.getByTestId('parent-family-overview')).toBeVisible();
+      await expect(parentPage.getByTestId('nav-treasury')).toBeHidden();
+      await expect(parentPage.getByTestId('dashboard-treasury-panel')).toHaveCount(0);
+      await captureStep(parentPage, '15-role-parent-wallet.png', externalRequests);
+
+      // Click Maria's own RUB account -> statement (without account-action-mint)
+      await parentPage.locator('[data-own-account="urub"]').click();
+      await expect(parentPage.getByTestId('account-statement-screen')).toBeVisible();
+      await expect(parentPage.getByTestId('account-balance')).toContainText('10 000.00 ₽');
+      await expect(parentPage.getByTestId('account-action-mint')).toHaveCount(0);
+      await expect(parentPage.getByTestId('account-action-transfer')).toBeVisible();
+      await expect(parentPage.getByTestId('account-action-expense')).toBeVisible();
+      await expect(parentPage.getByTestId('account-tx-list')).toContainText('Семейный бюджет Марии');
+
+      // Back to dashboard and click child's bonus account from family overview
+      await parentPage.getByTestId('account-back-btn').click();
+      await expect(parentPage.getByTestId('parent-family-overview')).toBeVisible();
+      const childCard = parentPage.getByTestId('parent-family-overview').locator('[data-testid^="member-card-"]', { hasText: 'Дима' });
+      const childCardTestId = await childCard.getAttribute('data-testid');
+      const childId = childCardTestId.replace(/^member-card-/, '');
+      await parentPage.getByTestId(`account-card-${childId}-ubonus`).click();
+      await expect(parentPage.getByTestId('account-statement-screen')).toBeVisible();
+      await expect(parentPage.getByTestId('account-owner-name')).toContainText('Дима');
+      await expect(parentPage.getByTestId('account-currency-badge')).toContainText('BONUS');
+      await expect(parentPage.getByTestId('account-balance')).toContainText('30 ★');
+    } finally {
+      await parentCtx.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Scenario 10: Child role ("Детский кошелёк" via PIN) — Dima
+    // -------------------------------------------------------------------------
+    const dimaCtx = await browser.newContext({ viewport: { width: 1440, height: 920 } });
+    const dimaPage = await dimaCtx.newPage();
+    attachNetworkGuard(dimaPage, externalRequests);
+    try {
+      await dimaPage.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
+      await dimaPage.getByTestId('auth-tab-kid').click();
+      await dimaPage.getByTestId('auth-pin-input').fill('2468');
+      await dimaPage.getByTestId('auth-pin-submit').click();
+
+      await expect(dimaPage.getByTestId('session-user-name')).toHaveText('Дима');
+      await expect(dimaPage.getByTestId('child-wallet-view')).toBeVisible();
+      await expect(dimaPage.getByTestId('child-wallet-hero')).toBeVisible();
+      await expect(dimaPage.getByTestId('child-tasks-widget')).toBeVisible();
+      await expect(dimaPage.getByTestId('child-convert-widget')).toBeVisible();
+      await expect(dimaPage.getByTestId('child-piggy-widget')).toBeVisible();
+
+      // Adult/admin nav items and grand total must be hidden
+      await expect(dimaPage.getByTestId('nav-treasury')).toBeHidden();
+      await expect(dimaPage.getByTestId('nav-family')).toBeHidden();
+      await expect(dimaPage.getByTestId('nav-reports')).toBeHidden();
+      await expect(dimaPage.getByTestId('family-grand-total')).toHaveCount(0);
+      await captureStep(dimaPage, '16-role-child-wallet.png', externalRequests);
+
+      // Child clicks own RUB account -> statement
+      await dimaPage.locator('[data-own-account="urub"]').click();
+      await expect(dimaPage.getByTestId('account-statement-screen')).toBeVisible();
+      await expect(dimaPage.getByTestId('account-qr-code').locator('svg')).toBeVisible();
+      await expect(dimaPage.getByTestId('account-action-mint')).toHaveCount(0);
+
+      // Child switches to own BONUS account -> sees bonus_reward + bonus_convert & convert action
+      await dimaPage.getByTestId('account-back-btn').click();
+      await dimaPage.locator('[data-own-account="ubonus"]').click();
+      await expect(dimaPage.getByTestId('account-statement-screen')).toBeVisible();
+      await expect(dimaPage.getByTestId('account-balance')).toContainText('30 ★');
+      await expect(dimaPage.getByTestId('account-action-convert')).toBeVisible();
+      await expect(dimaPage.getByTestId('account-tx-list')).toContainText('Хорошее поведение');
+      await captureStep(dimaPage, '17-account-statement-child-bonus.png', externalRequests);
+
+      // Direct navigation to forbidden adult route renders role-forbidden-card
+      await dimaPage.goto(`${BASE_URL}/#reports`, { waitUntil: 'networkidle' });
+      await expect(dimaPage.getByTestId('role-forbidden-card')).toBeVisible();
+
+      // Child mobile dashboard check (400x850)
+      await dimaPage.setViewportSize({ width: 400, height: 850 });
+      await dimaPage.getByTestId('nav-dashboard').click();
+      await expect(dimaPage.getByTestId('child-wallet-view')).toBeVisible();
+      await captureStep(dimaPage, '18-mobile-child-wallet.png', externalRequests);
+    } finally {
+      await dimaCtx.close();
+    }
   } finally {
     await adminCtx.close();
   }

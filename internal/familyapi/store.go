@@ -867,27 +867,95 @@ func (s *Store) InsertLedgerEntries(ctx context.Context, entries []TxLedgerEntry
 	return tx.Commit()
 }
 
+type LedgerFilter struct {
+	Addr         string
+	Denom        string
+	OpKind       string
+	Query        string
+	ExcludeRates bool
+	Limit        int
+}
+
 func (s *Store) ListLedger(ctx context.Context, limit int) ([]TxLedgerEntry, error) {
-	if limit <= 0 || limit > 500 {
+	return s.ListLedgerFiltered(ctx, LedgerFilter{Limit: limit})
+}
+
+func (s *Store) ListLedgerFiltered(ctx context.Context, f LedgerFilter) ([]TxLedgerEntry, error) {
+	limit := f.Limit
+	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	if limit > 500 {
+		limit = 500
+	}
+
+	var where []string
+	var args []any
+
+	addr := strings.TrimSpace(f.Addr)
+	denom := strings.ToLower(strings.TrimSpace(f.Denom))
+	opKind := strings.TrimSpace(f.OpKind)
+	q := strings.ToLower(strings.TrimSpace(f.Query))
+
+	if addr != "" && denom != "" {
+		// Specific account statement (addr, denom):
+		// include operations where (sender_addr = addr OR recipient_addr = addr) AND denom = targetDenom AND op_kind != 'rate_update';
+		// for bonus account (addr, 'ubonus'), additionally include op_kind = 'bonus_convert' AND sender_addr = addr.
+		if denom == DefaultBonusDenom {
+			where = append(where, "(((l.sender_addr = ? OR l.recipient_addr = ?) AND l.denom = ? AND l.op_kind != 'rate_update') OR (l.op_kind = 'bonus_convert' AND l.sender_addr = ?))")
+			args = append(args, addr, addr, denom, addr)
+		} else {
+			where = append(where, "((l.sender_addr = ? OR l.recipient_addr = ?) AND l.denom = ? AND l.op_kind != 'rate_update')")
+			args = append(args, addr, addr, denom)
+		}
+	} else {
+		if addr != "" {
+			where = append(where, "(l.sender_addr = ? OR l.recipient_addr = ?)")
+			args = append(args, addr, addr)
+		}
+		if denom != "" {
+			if denom == DefaultBonusDenom {
+				where = append(where, "(l.denom = ? OR l.op_kind = 'bonus_convert')")
+				args = append(args, denom)
+			} else {
+				where = append(where, "l.denom = ?")
+				args = append(args, denom)
+			}
+		}
+		if f.ExcludeRates {
+			where = append(where, "l.op_kind != 'rate_update'")
+		}
+	}
+
+	if opKind != "" && opKind != "all" {
+		where = append(where, "l.op_kind = ?")
+		args = append(args, opKind)
+	}
+
+	query := `
 		SELECT
 			l.tx_hash, l.msg_index, l.event_index, l.height, l.block_hash, l.block_time_utc,
 			l.op_kind, l.sender_addr, l.recipient_addr, l.denom, l.amount_raw, l.onchain_memo,
 			COALESCE(a.category_id, ''), COALESCE(a.comment, ''), COALESCE(a.tags_json, '[]'),
 			COALESCE(a.updated_by_addr, ''), COALESCE(a.updated_at_utc, 0), COALESCE(a.version, 0)
 		FROM tx_ledger l
-		LEFT JOIN tx_annotations a ON a.tx_hash = l.tx_hash AND a.msg_index = l.msg_index AND a.event_index = l.event_index
-		ORDER BY l.height DESC, l.block_time_utc DESC, l.msg_index DESC, l.event_index DESC
-		LIMIT ?`, limit,
-	)
+		LEFT JOIN tx_annotations a ON a.tx_hash = l.tx_hash AND a.msg_index = l.msg_index AND a.event_index = l.event_index`
+	if len(where) > 0 {
+		query += "\n\t\tWHERE " + strings.Join(where, " AND ")
+	}
+	query += "\n\t\tORDER BY l.height DESC, l.block_time_utc DESC, l.msg_index DESC, l.event_index DESC"
+	if q == "" {
+		query += "\n\t\tLIMIT ?"
+		args = append(args, limit)
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []TxLedgerEntry
+	out := make([]TxLedgerEntry, 0)
 	for rows.Next() {
 		var e TxLedgerEntry
 		if err := rows.Scan(
@@ -897,7 +965,19 @@ func (s *Store) ListLedger(ctx context.Context, limit int) ([]TxLedgerEntry, err
 		); err != nil {
 			return nil, err
 		}
+		if q != "" {
+			if !strings.Contains(strings.ToLower(e.Comment), q) &&
+				!strings.Contains(strings.ToLower(e.OnchainMemo), q) &&
+				!strings.Contains(strings.ToLower(e.TxHash), q) &&
+				!strings.Contains(strings.ToLower(e.SenderAddr), q) &&
+				!strings.Contains(strings.ToLower(e.RecipientAddr), q) {
+				continue
+			}
+		}
 		out = append(out, e)
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, rows.Err()
 }

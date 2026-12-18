@@ -173,7 +173,7 @@ jobs:
       - name: Start clean Docker Compose stack (firmachain + family-api)
         run: docker compose up -d --build --wait
 
-      - name: Run Playwright UI E2E tests (all 7 scenarios + step screenshots)
+      - name: Run Playwright UI E2E tests (all 3 roles, account statements & step screenshots)
         env:
           BASE_URL: "http://127.0.0.1:18080"
           SCREENSHOT_DIR: "out-ui-screenshots"
