@@ -1108,3 +1108,282 @@ func TestIndexerTaskRewardAndReportExclusion(t *testing.T) {
 		t.Fatalf("expected ExcludedInternal=50000, got %d", rep.ExcludedInternal)
 	}
 }
+
+func TestTxFilteringAndChildRoleIsolation(t *testing.T) {
+	srv, store, chain := newTestServer(t, nil)
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Setup admin
+	recSetup := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/setup", "", map[string]any{
+		"bank_name":         "Семейный банк",
+		"display_name":      "Алексей",
+		"login":             "admin",
+		"password":          "password123",
+		"initial_mint_urub": 0,
+	})
+	if recSetup.Code != http.StatusCreated {
+		t.Fatalf("setup status=%d body=%s", recSetup.Code, recSetup.Body.String())
+	}
+	var adminResp struct {
+		Token string `json:"token"`
+		User  User   `json:"user"`
+	}
+	if err := json.Unmarshal(recSetup.Body.Bytes(), &adminResp); err != nil {
+		t.Fatalf("unmarshal admin setup: %v", err)
+	}
+
+	// Create parent Maria
+	recParent := doJSONReq(t, h, http.MethodPost, "/api/v1/family/members", adminResp.Token, map[string]any{
+		"display_name": "Мария",
+		"role":         "parent",
+		"login":        "maria",
+		"password":     "password123",
+	})
+	if recParent.Code != http.StatusCreated {
+		t.Fatalf("create parent status=%d body=%s", recParent.Code, recParent.Body.String())
+	}
+	var parentResp struct {
+		Member User `json:"member"`
+	}
+	if err := json.Unmarshal(recParent.Body.Bytes(), &parentResp); err != nil {
+		t.Fatalf("unmarshal parent: %v", err)
+	}
+
+	// Create child Dima (PIN 2468)
+	recChild := doJSONReq(t, h, http.MethodPost, "/api/v1/family/members", adminResp.Token, map[string]any{
+		"display_name": "Дима",
+		"role":         "child",
+		"pin":          "2468",
+	})
+	if recChild.Code != http.StatusCreated {
+		t.Fatalf("create child status=%d body=%s", recChild.Code, recChild.Body.String())
+	}
+	var childResp struct {
+		Member User `json:"member"`
+	}
+	if err := json.Unmarshal(recChild.Body.Bytes(), &childResp); err != nil {
+		t.Fatalf("unmarshal child: %v", err)
+	}
+
+	// Login as child via PIN
+	recChildLogin := doJSONReq(t, h, http.MethodPost, "/api/v1/auth/kid-login", "", map[string]any{
+		"user_id": childResp.Member.ID,
+		"pin":     "2468",
+	})
+	if recChildLogin.Code != http.StatusOK {
+		t.Fatalf("child login status=%d body=%s", recChildLogin.Code, recChildLogin.Body.String())
+	}
+	var childLoginResp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(recChildLogin.Body.Bytes(), &childLoginResp); err != nil {
+		t.Fatalf("unmarshal child login: %v", err)
+	}
+
+	// Configure dynamic extra currency (ugbp) + mock vaults (one parent, one child)
+	chain.tokens = map[string]TokenInfo{
+		DefaultRubDenom:   {TokenID: DefaultRubDenom, Name: "Family Ruble", Symbol: "RUB", Decimal: 2},
+		DefaultUsdDenom:   {TokenID: DefaultUsdDenom, Name: "US Dollar", Symbol: "USD", Decimal: 2},
+		DefaultBonusDenom: {TokenID: DefaultBonusDenom, Name: "Family Bonus", Symbol: "BONUS", Decimal: 0},
+		"ugbp":            {TokenID: "ugbp", Name: "British Pound", Symbol: "GBP", Decimal: 2},
+		"ufct":            {TokenID: "ufct", Name: "FirmaChain", Symbol: "FCT", Decimal: 18},
+	}
+	chain.tokenDenoms = []string{DefaultRubDenom, DefaultUsdDenom, DefaultBonusDenom, "ugbp"}
+	chain.supply["ugbp"] = 77700
+	chain.supply["ufct"] = 999999999
+
+	chain.smartQueryFn = func(queryObj any, out any) error {
+		b, _ := json.Marshal(queryObj)
+		qStr := string(b)
+		if strings.Contains(qStr, `"vaults"`) {
+			resp := map[string]any{
+				"vaults": []map[string]any{
+					{"vault_id": 1, "owner": parentResp.Member.WalletAddr, "title": "Копилка Марии", "principal": "50000", "accrued_unpaid": "0", "total_interest_earned": "0", "rate_bps": 1000, "last_accrual_ts": 1700000000},
+					{"vault_id": 2, "owner": childResp.Member.WalletAddr, "title": "Копилка Димы", "principal": "10000", "accrued_unpaid": "0", "total_interest_earned": "0", "rate_bps": 1200, "last_accrual_ts": 1700000000},
+				},
+			}
+			raw, _ := json.Marshal(resp)
+			return json.Unmarshal(raw, out)
+		}
+		return nil
+	}
+
+	// Seed ledger entries covering admin, parent, child, rate_update, and bonus_convert
+	now := time.Now().UTC().Unix()
+	if err := store.InsertLedgerEntries(ctx, []TxLedgerEntry{
+		{
+			TxHash: "TX_ADMIN_MARIA_RUB", MsgIndex: 0, EventIndex: 0, Height: 10, BlockHash: "B10", BlockTimeUTC: now - 50,
+			OpKind: "transfer", SenderAddr: adminResp.User.WalletAddr, RecipientAddr: parentResp.Member.WalletAddr,
+			Denom: DefaultRubDenom, AmountRaw: "100000", OnchainMemo: "Бюджет Марии",
+		},
+		{
+			TxHash: "TX_MARIA_EXP_USD", MsgIndex: 0, EventIndex: 0, Height: 11, BlockHash: "B11", BlockTimeUTC: now - 40,
+			OpKind: "expense", SenderAddr: parentResp.Member.WalletAddr, RecipientAddr: "external",
+			Denom: DefaultUsdDenom, AmountRaw: "2500", OnchainMemo: "Книги USD",
+		},
+		{
+			TxHash: "TX_ADMIN_DIMA_RUB", MsgIndex: 0, EventIndex: 0, Height: 12, BlockHash: "B12", BlockTimeUTC: now - 30,
+			OpKind: "transfer", SenderAddr: adminResp.User.WalletAddr, RecipientAddr: childResp.Member.WalletAddr,
+			Denom: DefaultRubDenom, AmountRaw: "5000", OnchainMemo: "Карманные Диме",
+		},
+		{
+			TxHash: "TX_DIMA_BONUS", MsgIndex: 0, EventIndex: 0, Height: 13, BlockHash: "B13", BlockTimeUTC: now - 20,
+			OpKind: "bonus_reward", SenderAddr: adminResp.User.WalletAddr, RecipientAddr: childResp.Member.WalletAddr,
+			Denom: DefaultBonusDenom, AmountRaw: "40", OnchainMemo: "Хорошее поведение",
+		},
+		{
+			TxHash: "TX_DIMA_CONVERT", MsgIndex: 0, EventIndex: 0, Height: 14, BlockHash: "B14", BlockTimeUTC: now - 10,
+			OpKind: "bonus_convert", SenderAddr: childResp.Member.WalletAddr, RecipientAddr: childResp.Member.WalletAddr,
+			Denom: DefaultUsdDenom, AmountRaw: "2000", OnchainMemo: "Конвертация 10 ★ → uusd",
+		},
+		{
+			TxHash: "TX_RATE_UPDATE", MsgIndex: 0, EventIndex: 0, Height: 15, BlockHash: "B15", BlockTimeUTC: now - 5,
+			OpKind: "rate_update", SenderAddr: adminResp.User.WalletAddr, RecipientAddr: "firma1contracttestaddress",
+			Denom: DefaultRubDenom, AmountRaw: "1000", OnchainMemo: "Новый курс",
+		},
+	}, 15, "B15"); err != nil {
+		t.Fatalf("InsertLedgerEntries: %v", err)
+	}
+
+	// 1. Admin filters by member_id + denom (excludes rate_update)
+	recAdminRub := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?member_id="+adminResp.User.ID+"&denom=urub", adminResp.Token, nil)
+	if recAdminRub.Code != http.StatusOK {
+		t.Fatalf("admin urub txs status=%d body=%s", recAdminRub.Code, recAdminRub.Body.String())
+	}
+	var adminRubBody struct {
+		Transactions []TxLedgerEntry `json:"transactions"`
+	}
+	_ = json.Unmarshal(recAdminRub.Body.Bytes(), &adminRubBody)
+	if len(adminRubBody.Transactions) != 2 {
+		t.Fatalf("expected 2 urub txs for admin (rate_update excluded), got %d: %+v", len(adminRubBody.Transactions), adminRubBody.Transactions)
+	}
+	for _, tx := range adminRubBody.Transactions {
+		if tx.OpKind == "rate_update" {
+			t.Fatalf("rate_update must be excluded from account statement")
+		}
+	}
+
+	// 2. Child bonus account (member_id + denom=ubonus) includes bonus_reward AND bonus_convert
+	recDimaBonus := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?member_id="+childResp.Member.ID+"&denom=ubonus", adminResp.Token, nil)
+	if recDimaBonus.Code != http.StatusOK {
+		t.Fatalf("dima bonus txs status=%d body=%s", recDimaBonus.Code, recDimaBonus.Body.String())
+	}
+	var dimaBonusBody struct {
+		Transactions []TxLedgerEntry `json:"transactions"`
+	}
+	_ = json.Unmarshal(recDimaBonus.Body.Bytes(), &dimaBonusBody)
+	if len(dimaBonusBody.Transactions) != 2 {
+		t.Fatalf("expected 2 ubonus txs for child (bonus_reward + bonus_convert), got %d: %+v", len(dimaBonusBody.Transactions), dimaBonusBody.Transactions)
+	}
+
+	// 3. Filter by IBAN (valid, invalid -> 400, unknown -> 404)
+	mariaRubIBAN, err := DeriveFamilyIBAN(parentResp.Member.WalletAddr, DefaultRubDenom)
+	if err != nil {
+		t.Fatalf("DeriveFamilyIBAN: %v", err)
+	}
+	recByIBAN := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?iban="+mariaRubIBAN, adminResp.Token, nil)
+	if recByIBAN.Code != http.StatusOK {
+		t.Fatalf("txs by iban status=%d body=%s", recByIBAN.Code, recByIBAN.Body.String())
+	}
+	var ibanBody struct {
+		Transactions []TxLedgerEntry `json:"transactions"`
+	}
+	_ = json.Unmarshal(recByIBAN.Body.Bytes(), &ibanBody)
+	if len(ibanBody.Transactions) != 1 || ibanBody.Transactions[0].TxHash != "TX_ADMIN_MARIA_RUB" {
+		t.Fatalf("expected 1 tx for Maria RUB IBAN, got %+v", ibanBody.Transactions)
+	}
+
+	recBadIBAN := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?iban=INVALID_IBAN", adminResp.Token, nil)
+	if recBadIBAN.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid iban, got %d", recBadIBAN.Code)
+	}
+
+	_, unknownAddr, err := GenerateWallet()
+	if err != nil {
+		t.Fatalf("GenerateWallet unknown: %v", err)
+	}
+	unknownIBAN, err := DeriveFamilyIBAN(unknownAddr, DefaultRubDenom)
+	if err != nil {
+		t.Fatalf("DeriveFamilyIBAN unknown: %v", err)
+	}
+	recUnknownIBAN := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?iban="+unknownIBAN, adminResp.Token, nil)
+	if recUnknownIBAN.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown iban, got %d body=%s", recUnknownIBAN.Code, recUnknownIBAN.Body.String())
+	}
+
+	// 4. Filter by op_kind and q
+	recOpKind := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?op_kind=expense&q=%D0%BA%D0%BD%D0%B8%D0%B3%D0%B8", adminResp.Token, nil)
+	if recOpKind.Code != http.StatusOK {
+		t.Fatalf("op_kind+q status=%d", recOpKind.Code)
+	}
+	var opKindBody struct {
+		Transactions []TxLedgerEntry `json:"transactions"`
+	}
+	_ = json.Unmarshal(recOpKind.Body.Bytes(), &opKindBody)
+	if len(opKindBody.Transactions) != 1 || opKindBody.Transactions[0].TxHash != "TX_MARIA_EXP_USD" {
+		t.Fatalf("expected TX_MARIA_EXP_USD, got %+v", opKindBody.Transactions)
+	}
+
+	// 5. Child role isolation: 403 on foreign member_id, foreign addr, foreign iban, and reports
+	if rec := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?member_id="+parentResp.Member.ID, childLoginResp.Token, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for child querying parent member_id, got %d", rec.Code)
+	}
+	if rec := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?addr="+parentResp.Member.WalletAddr, childLoginResp.Token, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for child querying parent addr, got %d", rec.Code)
+	}
+	if rec := doJSONReq(t, h, http.MethodGet, "/api/v1/txs?iban="+mariaRubIBAN, childLoginResp.Token, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for child querying parent iban, got %d", rec.Code)
+	}
+	if rec := doJSONReq(t, h, http.MethodGet, "/api/v1/reports?period=month&slice=family", childLoginResp.Token, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for child querying reports, got %d", rec.Code)
+	}
+
+	// 6. Child GET /api/v1/txs without filter returns ONLY child's own txs (3 of 6)
+	recChildOwn := doJSONReq(t, h, http.MethodGet, "/api/v1/txs", childLoginResp.Token, nil)
+	if recChildOwn.Code != http.StatusOK {
+		t.Fatalf("child own txs status=%d body=%s", recChildOwn.Code, recChildOwn.Body.String())
+	}
+	var childOwnBody struct {
+		Transactions []TxLedgerEntry `json:"transactions"`
+	}
+	_ = json.Unmarshal(recChildOwn.Body.Bytes(), &childOwnBody)
+	if len(childOwnBody.Transactions) != 3 {
+		t.Fatalf("expected 3 own txs for child, got %d: %+v", len(childOwnBody.Transactions), childOwnBody.Transactions)
+	}
+	for _, tx := range childOwnBody.Transactions {
+		if tx.SenderAddr != childResp.Member.WalletAddr && tx.RecipientAddr != childResp.Member.WalletAddr {
+			t.Fatalf("foreign tx leaked to child: %+v", tx)
+		}
+	}
+
+	// 7. Child GET /api/v1/dashboard filters transactions & vaults, keeps members, and admin dashboard has dynamic total_supply_by_denom
+	recChildDash := doJSONReq(t, h, http.MethodGet, "/api/v1/dashboard", childLoginResp.Token, nil)
+	if recChildDash.Code != http.StatusOK {
+		t.Fatalf("child dashboard status=%d body=%s", recChildDash.Code, recChildDash.Body.String())
+	}
+	var childDash struct {
+		Members            []User           `json:"members"`
+		Transactions       []TxLedgerEntry  `json:"transactions"`
+		Vaults             []VaultWithPreview      `json:"vaults"`
+		TotalSupplyByDenom map[string]int64 `json:"total_supply_by_denom"`
+	}
+	if err := json.Unmarshal(recChildDash.Body.Bytes(), &childDash); err != nil {
+		t.Fatalf("unmarshal child dash: %v", err)
+	}
+	if len(childDash.Members) != 3 {
+		t.Fatalf("expected all 3 members in child dashboard for address book, got %d", len(childDash.Members))
+	}
+	if len(childDash.Transactions) != 3 {
+		t.Fatalf("expected 3 filtered txs in child dashboard, got %d", len(childDash.Transactions))
+	}
+	if len(childDash.Vaults) != 1 || childDash.Vaults[0].Owner != childResp.Member.WalletAddr {
+		t.Fatalf("expected only child's vault in child dashboard, got %+v", childDash.Vaults)
+	}
+	if childDash.TotalSupplyByDenom["ugbp"] != 77700 {
+		t.Fatalf("expected dynamic total_supply_by_denom[ugbp]=77700, got %+v", childDash.TotalSupplyByDenom)
+	}
+	if _, hasUfct := childDash.TotalSupplyByDenom["ufct"]; hasUfct {
+		t.Fatalf("ufct must not be included in total_supply_by_denom")
+	}
+}
