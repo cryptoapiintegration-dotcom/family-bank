@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Семейный банк — Кликабельный прототип Фазы 2 (FirmaChain)</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ctext x='16' y='21' font-family='sans-serif' font-size='14' font-weight='bold' text-anchor='middle' fill='white'%3E%D0%A1%D0%91%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -23,7 +24,7 @@
 
       <div class="nav-section-label">Разделы кошелька</div>
       <ul class="nav-list" role="tablist">
-        <li>
+        <li id="nav-item-dashboard">
           <button type="button" class="nav-btn active" data-screen="dashboard" data-testid="nav-dashboard">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="3" width="7" height="9" rx="1.5"></rect>
@@ -31,7 +32,7 @@
               <rect x="14" y="12" width="7" height="9" rx="1.5"></rect>
               <rect x="3" y="16" width="7" height="5" rx="1.5"></rect>
             </svg>
-            <span>Главная • Балансы</span>
+            <span id="nav-label-dashboard">Главная • Балансы</span>
           </button>
         </li>
         <li id="nav-item-treasury">
@@ -46,11 +47,11 @@
               <path d="M12 14v3"></path>
               <path d="M16 14v3"></path>
             </svg>
-            <span>Центробанк • Эмиссия</span>
+            <span id="nav-label-treasury">Центробанк • Эмиссия</span>
             <span class="nav-badge nav-badge-amber">₽</span>
           </button>
         </li>
-        <li>
+        <li id="nav-item-family">
           <button type="button" class="nav-btn" data-screen="family" data-testid="nav-family">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
@@ -58,11 +59,11 @@
               <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
               <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
             </svg>
-            <span>Управление семьёй</span>
+            <span id="nav-label-family">Управление семьёй</span>
             <span class="nav-badge" id="nav-family-badge">4</span>
           </button>
         </li>
-        <li>
+        <li id="nav-item-transactions">
           <button type="button" class="nav-btn" data-screen="transactions" data-testid="nav-transactions">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="8" y1="6" x2="21" y2="6"></line>
@@ -72,45 +73,45 @@
               <line x1="3" y1="12" x2="3.01" y2="12"></line>
               <line x1="3" y1="18" x2="3.01" y2="18"></line>
             </svg>
-            <span>Лента транзакций</span>
+            <span id="nav-label-transactions">Лента транзакций</span>
           </button>
         </li>
-        <li>
+        <li id="nav-item-reports">
           <button type="button" class="nav-btn" data-screen="reports" data-testid="nav-reports">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="18" y1="20" x2="18" y2="10"></line>
               <line x1="12" y1="20" x2="12" y2="4"></line>
               <line x1="6" y1="20" x2="6" y2="14"></line>
             </svg>
-            <span>Отчёты и траты</span>
+            <span id="nav-label-reports">Отчёты и траты</span>
           </button>
         </li>
-        <li>
+        <li id="nav-item-tasks">
           <button type="button" class="nav-btn" data-screen="tasks" data-testid="nav-tasks">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 11l3 3L22 4"></path>
               <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
             </svg>
-            <span>Задания</span>
+            <span id="nav-label-tasks">Задания</span>
             <span class="nav-badge nav-badge-amber" id="nav-tasks-badge" data-testid="nav-tasks-badge">2</span>
           </button>
         </li>
-        <li>
+        <li id="nav-item-kids">
           <button type="button" class="nav-btn" data-screen="kids" data-testid="nav-kids">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
             </svg>
-            <span>Детский кабинет</span>
+            <span id="nav-label-kids">Детский кабинет</span>
             <span class="nav-badge" id="nav-kids-badge">2</span>
           </button>
         </li>
-        <li>
+        <li id="nav-item-piggy">
           <button type="button" class="nav-btn" data-screen="piggy" data-testid="nav-piggy">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="9"></circle>
               <polyline points="12 7 12 12 15.5 14"></polyline>
             </svg>
-            <span>Копилка с %</span>
+            <span id="nav-label-piggy">Копилка с %</span>
           </button>
         </li>
       </ul>
