@@ -1650,10 +1650,17 @@
 
       txFilters: {
         memberId: 'all',
+        denom: 'all',
         categoryId: 'all',
         type: 'all',
         search: ''
       },
+      accountView: {
+        memberId: 'alexey',
+        denom: 'urub',
+        backScreen: 'dashboard'
+      },
+      modalContext: null,
       editingCommentTxId: null,
       editingCategoryTxId: null,
 
@@ -1674,6 +1681,7 @@
 
       pendingPayUrl: '',
       qrReceive: {
+        targetMemberId: null,
         currency: 'RUB',
         amount: '750',
         memo: 'На семейный обед и книги',
@@ -1998,16 +2006,51 @@
 
       transactions: [
         {
+          id: 'tx-100u',
+          txHash: '0x9F18...C204',
+          blockHeight: 1482,
+          dateIso: '2026-12-16T10:25:00Z',
+          memberId: 'alexey',
+          toMemberId: 'maria',
+          type: 'transfer',
+          denom: 'uusd',
+          amountRaw: 15000,
+          amount: 150,
+          title: 'Перевод на валютный счёт Марии (USD)',
+          categoryId: 'transfer',
+          comment: 'Валютный резерв на бронирование семейной поездки',
+          signedById: 'alexey'
+        },
+        {
           id: 'tx-101',
           txHash: '0x9A4F...E21B',
           blockHeight: 1481,
           dateIso: '2026-12-16T09:15:00Z',
           memberId: 'maria',
           type: 'expense',
+          denom: 'urub',
+          amountRaw: 468000,
           amount: 4680,
           title: 'ВкусВилл — фермерские продукты',
           categoryId: 'groceries',
-          comment: 'Закупка к семейному ужину и фрукты детям'
+          comment: 'Закупка к семейному ужину и фрукты детям',
+          signedById: 'maria'
+        },
+        {
+          id: 'tx-101t',
+          txHash: '0x8B77...1D9A',
+          blockHeight: 1480,
+          dateIso: '2026-12-15T20:10:00Z',
+          memberId: 'alexey',
+          toMemberId: 'timur',
+          type: 'transfer',
+          denom: 'urub',
+          amountRaw: 250000,
+          amount: 2500,
+          title: 'Карманные деньги и школьное питание → Тимур',
+          categoryId: 'transfer',
+          comment: 'На неделю и кружок робототехники',
+          signedById: 'alexey'
         },
         {
           id: 'tx-102',
@@ -2016,10 +2059,14 @@
           dateIso: '2026-12-15T18:40:00Z',
           memberId: 'timur',
           type: 'bonus',
+          denom: 'urub',
+          amountRaw: 40000,
+          bonusSpentRaw: 80,
           amount: 400,
           title: 'Конвертация 80 ★ бонусов в рубли',
           categoryId: 'bonus',
-          comment: 'На карманные расходы на неделе'
+          comment: 'На карманные расходы на неделе',
+          signedById: 'timur'
         },
         {
           id: 'tx-103',
@@ -2028,22 +2075,13 @@
           dateIso: '2026-12-15T15:20:00Z',
           memberId: 'timur',
           type: 'expense',
+          denom: 'urub',
+          amountRaw: 65000,
           amount: 650,
           title: 'Книжный «Читай-город»',
           categoryId: 'gifts',
-          comment: 'Сборник олимпиадных задач и комикс'
-        },
-        {
-          id: 'tx-104',
-          txHash: '0x5D01...B712',
-          blockHeight: 1471,
-          dateIso: '2026-12-14T13:10:00Z',
-          memberId: 'alexey',
-          type: 'expense',
-          amount: 3200,
-          title: 'Семейная пиццерия «Додо»',
-          categoryId: 'leisure',
-          comment: 'Воскресный обед после прогулки в парке'
+          comment: 'Сборник олимпиадных задач и комикс',
+          signedById: 'timur'
         },
         {
           id: 'tx-104b',
@@ -2058,7 +2096,38 @@
           amount: 0,
           title: 'Награда за задание: Итоговая контрольная по математике без ошибок',
           categoryId: 'task_reward',
-          comment: 'Приняла Мария • +100 ★ из бонусного пула'
+          comment: 'Приняла Мария • +100 ★ из бонусного пула',
+          signedById: 'maria'
+        },
+        {
+          id: 'tx-104',
+          txHash: '0x5D01...B712',
+          blockHeight: 1471,
+          dateIso: '2026-12-14T13:10:00Z',
+          memberId: 'alexey',
+          type: 'expense',
+          denom: 'urub',
+          amountRaw: 320000,
+          amount: 3200,
+          title: 'Семейная пиццерия «Додо»',
+          categoryId: 'leisure',
+          comment: 'Воскресный обед после прогулки в парке',
+          signedById: 'alexey'
+        },
+        {
+          id: 'tx-104e',
+          txHash: '0x4C92...F305',
+          blockHeight: 1470,
+          dateIso: '2026-12-13T19:30:00Z',
+          memberId: 'alexey',
+          type: 'mint',
+          denom: 'ueur',
+          amountRaw: 84000,
+          amount: 840,
+          title: 'Выпуск семейного счёта в евро (MsgMint ueur)',
+          categoryId: 'mint',
+          comment: 'Резерв евро на летний отпуск семьи',
+          signedById: 'alexey'
         },
         {
           id: 'tx-105',
@@ -2356,6 +2425,195 @@
     }
   }
 
+  const ACCOUNT_DENOMS = ['urub', 'uusd', 'ueur', 'ubonus'];
+
+  const DENOM_META = {
+    urub: {
+      denom: 'urub',
+      code: 'RUB',
+      symbol: '₽',
+      decimals: 2,
+      name: 'Семейный рубль',
+      cardTitle: 'RUB ₽ • Рубли',
+      accent: 'brand'
+    },
+    uusd: {
+      denom: 'uusd',
+      code: 'USD',
+      symbol: '$',
+      decimals: 2,
+      name: 'Доллар США',
+      cardTitle: 'USD $ • Доллары',
+      accent: 'emerald'
+    },
+    ueur: {
+      denom: 'ueur',
+      code: 'EUR',
+      symbol: '€',
+      decimals: 2,
+      name: 'Евро',
+      cardTitle: 'EUR € • Евро',
+      accent: 'violet'
+    },
+    ubonus: {
+      denom: 'ubonus',
+      code: 'BONUS',
+      symbol: '★',
+      decimals: 0,
+      name: 'Бонусы ★',
+      cardTitle: 'Бонусы ★ • Награды',
+      accent: 'amber'
+    }
+  };
+
+  function getAccountDenomList() {
+    return ACCOUNT_DENOMS.slice();
+  }
+
+  function getDenomMeta(denomOrCode) {
+    const raw = String(denomOrCode || '').trim().toLowerCase();
+    if (DENOM_META[raw]) return DENOM_META[raw];
+    if (raw === 'rub') return DENOM_META.urub;
+    if (raw === 'usd') return DENOM_META.uusd;
+    if (raw === 'eur') return DENOM_META.ueur;
+    if (raw === 'bonus') return DENOM_META.ubonus;
+    return DENOM_META.urub;
+  }
+
+  function getTxDenom(tx) {
+    if (!tx) return 'urub';
+    if (tx.denom && DENOM_META[tx.denom]) return tx.denom;
+    if (tx.currency) return getDenomMeta(tx.currency).denom;
+    return 'urub';
+  }
+
+  function getTxAmountRaw(tx) {
+    if (!tx) return 0;
+    if (tx.amountRaw !== undefined && tx.amountRaw !== null) {
+      return Math.round(Number(tx.amountRaw) || 0);
+    }
+    const meta = getDenomMeta(getTxDenom(tx));
+    if (meta.decimals === 0) return Math.round(Number(tx.amount) || 0);
+    return Math.round(roundCents(Number(tx.amount) || 0) * 100);
+  }
+
+  function getTxSignerName(tx) {
+    if (!tx || !tx.comment || !tx.comment.trim()) return '';
+    const signerId = tx.signedById || tx.memberId;
+    const signer = signerId ? getMember(signerId) : null;
+    return signer ? signer.name : '';
+  }
+
+  function getAccountTxEntry(tx, ownerId, denom) {
+    if (!tx) return null;
+    if (tx.type === 'bonus') {
+      if (tx.memberId !== ownerId) return null;
+      if (denom === 'ubonus') {
+        const stars = Math.round(
+          Number(tx.bonusSpentRaw) || Math.round((Number(tx.amount) || 0) / BONUS_RATE_RUB)
+        );
+        return {
+          matches: stars > 0,
+          sign: '−',
+          amtClass: 'expense',
+          amountText: '−' + formatDenomRaw(stars, 'ubonus', false),
+          directionHint: 'Обмен бонусов ★ → ' + formatRub(tx.amount || stars * BONUS_RATE_RUB, false)
+        };
+      }
+      if (denom === 'urub' && tx.destination !== 'piggy') {
+        const rubRaw = getTxAmountRaw(tx);
+        return {
+          matches: rubRaw > 0,
+          sign: '+',
+          amtClass: 'bonus',
+          amountText: '+' + formatDenomRaw(rubRaw, 'urub', false),
+          directionHint: 'Зачисление за обмен бонусов ★'
+        };
+      }
+      return null;
+    }
+
+    const txDenom = getTxDenom(tx);
+    if (txDenom !== denom) return null;
+    const raw = getTxAmountRaw(tx);
+
+    if (tx.type === 'transfer') {
+      if (tx.memberId === ownerId && tx.toMemberId !== ownerId) {
+        const rec = tx.toMemberId ? getMember(tx.toMemberId) : null;
+        return {
+          matches: true,
+          sign: '−',
+          amtClass: 'expense',
+          amountText: '−' + formatDenomRaw(raw, denom, false),
+          directionHint: 'Исходящий перевод → ' + (rec ? rec.name : 'внешний адрес')
+        };
+      }
+      if (tx.toMemberId === ownerId) {
+        const snd = tx.memberId ? getMember(tx.memberId) : null;
+        return {
+          matches: true,
+          sign: '+',
+          amtClass: 'income',
+          amountText: '+' + formatDenomRaw(raw, denom, false),
+          directionHint: 'Входящий перевод от ' + (snd ? snd.name : 'отправителя')
+        };
+      }
+      return null;
+    }
+
+    if (tx.type === 'task_reward') {
+      if (tx.memberId === ownerId) {
+        const fromM = tx.fromMemberId ? getMember(tx.fromMemberId) : null;
+        return {
+          matches: true,
+          sign: '+',
+          amtClass: 'task_reward',
+          amountText: '+' + formatDenomRaw(raw, denom, false),
+          directionHint:
+            denom === 'ubonus'
+              ? 'Начислено из пула бонусов' + (fromM ? ' (' + fromM.name + ')' : '')
+              : 'Выплата награды' + (fromM ? ' от ' + fromM.name : '')
+        };
+      }
+      if (denom !== 'ubonus' && tx.fromMemberId === ownerId) {
+        const recKid = tx.memberId ? getMember(tx.memberId) : null;
+        return {
+          matches: true,
+          sign: '−',
+          amtClass: 'expense',
+          amountText: '−' + formatDenomRaw(raw, denom, false),
+          directionHint: 'Выплата за задание → ' + (recKid ? recKid.name : 'ребёнку')
+        };
+      }
+      return null;
+    }
+
+    if (tx.memberId !== ownerId) return null;
+
+    if (tx.type === 'mint' || tx.type === 'income') {
+      return {
+        matches: true,
+        sign: '+',
+        amtClass: tx.type,
+        amountText: '+' + formatDenomRaw(raw, denom, false),
+        directionHint: tx.type === 'mint' ? 'Эмиссия Центробанка (MsgMint)' : 'Поступление на счёт'
+      };
+    }
+
+    return {
+      matches: true,
+      sign: '−',
+      amtClass: 'expense',
+      amountText: '−' + formatDenomRaw(raw, denom, false),
+      directionHint: tx.type === 'savings' ? 'Перевод в копилку с %' : 'Внешняя трата со счёта'
+    };
+  }
+
+  function txMatchesAccount(tx, ownerId, denom) {
+    const entry = getAccountTxEntry(tx, ownerId, denom);
+    return Boolean(entry && entry.matches);
+  }
+
   function formatTxDisplayAmount(tx) {
     const sign =
       tx.type === 'income' || tx.type === 'bonus' || tx.type === 'mint' || tx.type === 'task_reward'
@@ -2363,10 +2621,267 @@
         : tx.type === 'expense'
         ? '−'
         : '⇄ ';
-    if (tx.denom && tx.amountRaw !== undefined && tx.amountRaw !== null) {
-      return sign + formatDenomRaw(tx.amountRaw, tx.denom, false);
+    const denom = getTxDenom(tx);
+    if ((tx.denom && DENOM_META[tx.denom]) || tx.currency) {
+      return sign + formatDenomRaw(getTxAmountRaw(tx), denom, false);
     }
     return sign + formatTxAmount(tx);
+  }
+
+  function renderTxAnnotationCells(tx) {
+    const cat = CATEGORIES[tx.categoryId] || CATEGORIES.groceries;
+    let categoryCellHtml = '';
+    if (state.editingCategoryTxId === tx.id) {
+      const catSelectOpts = Object.keys(CATEGORIES)
+        .map(function (cid) {
+          const c = CATEGORIES[cid];
+          return (
+            '<option value="' +
+            escapeHtml(c.id) +
+            '"' +
+            (c.id === tx.categoryId ? ' selected' : '') +
+            '>' +
+            escapeHtml(c.name) +
+            '</option>'
+          );
+        })
+        .join('');
+      categoryCellHtml =
+        '<div class="inline-edit-group">' +
+        '<select class="inline-input" data-testid="cat-select-' +
+        escapeHtml(tx.id) +
+        '" data-change="save-tx-category" data-tx-id="' +
+        escapeHtml(tx.id) +
+        '">' +
+        catSelectOpts +
+        '</select>' +
+        '<button type="button" class="btn btn-sm btn-outline" data-action="cancel-tx-category">✕</button>' +
+        '</div>';
+    } else {
+      categoryCellHtml =
+        '<button type="button" class="cat-badge" title="Нажмите, чтобы сменить категорию" data-testid="cat-badge-' +
+        escapeHtml(tx.id) +
+        '" data-action="edit-tx-category" data-tx-id="' +
+        escapeHtml(tx.id) +
+        '">' +
+        '<span class="cat-dot" style="background:' +
+        escapeHtml(cat.color) +
+        '"></span>' +
+        '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+        escapeHtml(cat.name) +
+        '</span>' +
+        '<span style="color:var(--text-muted);font-size:11px;">✎</span>' +
+        '</button>';
+    }
+
+    let commentCellHtml = '';
+    if (state.editingCommentTxId === tx.id) {
+      commentCellHtml =
+        '<form class="inline-edit-group" data-submit="save-tx-comment" data-tx-id="' +
+        escapeHtml(tx.id) +
+        '">' +
+        '<input type="text" class="inline-input" name="comment" maxlength="140" data-testid="comment-input-' +
+        escapeHtml(tx.id) +
+        '" value="' +
+        escapeHtml(tx.comment || '') +
+        '" placeholder="Подпись / комментарий операции..." autofocus />' +
+        '<button type="submit" class="btn btn-sm btn-primary" data-testid="comment-save-' +
+        escapeHtml(tx.id) +
+        '">ОК</button>' +
+        '<button type="button" class="btn btn-sm btn-outline" data-action="cancel-tx-comment">✕</button>' +
+        '</form>';
+    } else if (tx.comment && tx.comment.trim()) {
+      const signerName = getTxSignerName(tx);
+      commentCellHtml =
+        '<div class="tx-comment-box">' +
+        '<div class="tx-comment-wrap">' +
+        '<button type="button" class="tx-comment-text" title="Нажмите для редактирования подписи" data-testid="comment-display-' +
+        escapeHtml(tx.id) +
+        '" data-action="edit-tx-comment" data-tx-id="' +
+        escapeHtml(tx.id) +
+        '">' +
+        escapeHtml(tx.comment) +
+        ' ✎</button>' +
+        (signerName
+          ? '<div class="tx-signer" data-testid="comment-signer-' +
+            escapeHtml(tx.id) +
+            '">Подписал: ' +
+            escapeHtml(signerName) +
+            '</div>'
+          : '') +
+        '</div>' +
+        '</div>';
+    } else {
+      commentCellHtml =
+        '<div class="tx-comment-box">' +
+        '<button type="button" class="tx-comment-empty" data-testid="comment-add-' +
+        escapeHtml(tx.id) +
+        '" data-action="edit-tx-comment" data-tx-id="' +
+        escapeHtml(tx.id) +
+        '">+ Подписать операцию</button>' +
+        '</div>';
+    }
+
+    return { categoryCellHtml: categoryCellHtml, commentCellHtml: commentCellHtml };
+  }
+
+  function renderRoleForbiddenCard(sectionTitle, detailText) {
+    const active = getActiveMember();
+    return (
+      '<div class="role-forbidden-card" data-testid="role-forbidden-card">' +
+      '<div style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:var(--emerald-50);color:var(--emerald-700);font-size:11.5px;font-weight:700;margin-bottom:8px;">' +
+      'Детский кошелёк • Защита профиля' +
+      '</div>' +
+      '<h2 class="card-title" style="font-size:18px;margin-bottom:6px;">Раздел «' +
+      escapeHtml(sectionTitle) +
+      '» доступен только родителям</h2>' +
+      '<p class="card-subtitle" style="margin:0 0 16px;font-size:13.5px;line-height:1.5;">' +
+      escapeHtml(
+        detailText ||
+          'Привет, ' +
+            active.name +
+            '! В детском режиме открыты твои собственные счета, задания с наградами, обмен бонусов ★, копилка с % и твои операции.'
+      ) +
+      '</p>' +
+      '<button type="button" class="btn btn-emerald" data-action="navigate" data-screen="dashboard">' +
+      '← Вернуться в «Мой кошелёк»' +
+      '</button>' +
+      '</div>'
+    );
+  }
+
+  function renderMyAccountsList(member) {
+    const denoms = getAccountDenomList();
+    const cardsHtml = denoms
+      .map(function (denom) {
+        const meta = getDenomMeta(denom);
+        const rawBal = getMemberRawBalance(member, denom);
+        const cleanIban = deriveFamilyIban(member.address, meta.code);
+        const formattedIban = formatIbanGroups(cleanIban);
+        const balStr =
+          meta.decimals === 0
+            ? rawBal.toLocaleString('ru-RU') + ' ★'
+            : (rawBal / 100).toLocaleString('ru-RU', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+              }) +
+              ' ' +
+              meta.symbol;
+        return (
+          '<div class="account-card accent-' +
+          escapeHtml(meta.accent) +
+          '" role="button" tabindex="0" data-action="open-account" data-member-id="' +
+          escapeHtml(member.id) +
+          '" data-denom="' +
+          escapeHtml(denom) +
+          '" data-own-account="' +
+          escapeHtml(denom) +
+          '" data-testid="account-card-' +
+          escapeHtml(member.id) +
+          '-' +
+          escapeHtml(denom) +
+          '">' +
+          '<div class="account-card-top">' +
+          '<div class="account-denom-badge">' +
+          '<span class="account-denom-icon">' +
+          escapeHtml(meta.symbol) +
+          '</span>' +
+          '<div style="min-width:0;">' +
+          '<div class="account-denom-title">' +
+          escapeHtml(meta.cardTitle) +
+          '</div>' +
+          '<div class="account-denom-sub">' +
+          escapeHtml(meta.name) +
+          '</div>' +
+          '</div>' +
+          '</div>' +
+          '<span class="account-open-hint">Выписка →</span>' +
+          '</div>' +
+          '<div class="account-balance-val num">' +
+          escapeHtml(balStr) +
+          '</div>' +
+          '<div class="account-iban-box">' +
+          '<span class="account-iban-text mono" title="IBAN ' +
+          escapeHtml(formattedIban) +
+          '">' +
+          escapeHtml(formattedIban) +
+          '</span>' +
+          '<button type="button" class="account-copy-iban-btn" data-action="copy-account-iban" data-iban="' +
+          escapeHtml(formattedIban) +
+          '" data-label="IBAN ' +
+          escapeHtml(member.name + ' (' + meta.code + ')') +
+          '" data-testid="account-card-copy-iban-' +
+          escapeHtml(member.id) +
+          '-' +
+          escapeHtml(denom) +
+          '" title="Скопировать IBAN без перехода в выписку">IBAN</button>' +
+          '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    return '<div class="my-accounts-grid" data-testid="my-accounts-list">' + cardsHtml + '</div>';
+  }
+
+  function renderMemberCompactAccounts(member, withTestIds) {
+    const active = getActiveMember();
+    const isOwn = member.id === active.id;
+    return getAccountDenomList()
+      .map(function (denom) {
+        const meta = getDenomMeta(denom);
+        const rawBal = getMemberRawBalance(member, denom);
+        const formattedIban = formatIbanGroups(deriveFamilyIban(member.address, meta.code));
+        const balStr = formatDenomRaw(rawBal, denom, false);
+        const cardTestIdAttr = withTestIds
+          ? ' data-testid="account-card-' +
+            escapeHtml(member.id) +
+            '-' +
+            escapeHtml(denom) +
+            '"' +
+            (isOwn ? ' data-own-account="' + escapeHtml(denom) + '"' : '')
+          : '';
+        const copyTestIdAttr = withTestIds
+          ? ' data-testid="account-card-copy-iban-' +
+            escapeHtml(member.id) +
+            '-' +
+            escapeHtml(denom) +
+            '"'
+          : '';
+        return (
+          '<div class="member-account-row" role="button" tabindex="0" data-action="open-account" data-member-id="' +
+          escapeHtml(member.id) +
+          '" data-denom="' +
+          escapeHtml(denom) +
+          '"' +
+          cardTestIdAttr +
+          ' title="Открыть выписку счёта ' +
+          escapeHtml(member.name + ' • ' + meta.code) +
+          '">' +
+          '<div class="member-account-left">' +
+          '<div class="member-account-top">' +
+          '<span class="member-account-code">' +
+          escapeHtml(meta.code + ' ' + meta.symbol) +
+          '</span>' +
+          '<span class="member-account-bal num">' +
+          escapeHtml(balStr) +
+          '</span>' +
+          '</div>' +
+          '<div class="member-account-iban mono">' +
+          escapeHtml(formattedIban) +
+          '</div>' +
+          '</div>' +
+          '<button type="button" class="account-copy-iban-btn" data-action="copy-account-iban" data-iban="' +
+          escapeHtml(formattedIban) +
+          '" data-label="IBAN ' +
+          escapeHtml(member.name + ' (' + meta.code + ')') +
+          '"' +
+          copyTestIdAttr +
+          ' title="Скопировать IBAN">IBAN</button>' +
+          '</div>'
+        );
+      })
+      .join('');
   }
 
   function isTaskOverdue(task) {
@@ -3183,6 +3698,9 @@
 
   function renderFamilyManagement() {
     const activeMember = getActiveMember();
+    if (activeMember.role === 'child') {
+      return renderRoleBanner() + renderRoleForbiddenCard('Управление семьёй');
+    }
     const isAdmin = activeMember.role === 'admin';
 
     const readonlyBannerHtml = !isAdmin
@@ -3273,6 +3791,9 @@
               escapeHtml(m.id) +
               '">Лимит ₽</button>'
             : '<span class="status-pill done">Активен on-chain</span>') +
+          '</div>' +
+          '<div class="family-accounts-strip">' +
+          renderMemberCompactAccounts(m, true) +
           '</div>' +
           '</div>'
         );
@@ -3381,6 +3902,9 @@
 
   function renderTreasuryScreen() {
     const active = getActiveMember();
+    if (active.role === 'child') {
+      return renderRoleBanner() + renderRoleForbiddenCard('Центробанк • Эмиссия');
+    }
     if (active.role !== 'admin') {
       return (
         renderRoleBanner() +
@@ -3389,7 +3913,7 @@
         '<p class="card-subtitle" style="margin:8px 0 14px;">Выпуск семейной валюты (MsgMint urub), первичное распределение казны и управление резервами смарт-контракта family-core недоступны для роли «' +
         escapeHtml(getRoleTitle(active.role, false)) +
         '».</p>' +
-        '<button type="button" class="btn btn-primary" data-action="navigate" data-screen="dashboard">Вернуться на главную</button>' +
+        '<button type="button" class="btn btn-primary" data-action="navigate" data-screen="dashboard">Вернуться в «Мой кошелёк»</button>' +
         '</div>'
       );
     }
@@ -3597,17 +4121,21 @@
       title: 'Семейные балансы и обзор',
       subtitle: 'Общий бюджет семьи, счета родителей и детей, быстрые операции в локальной сети'
     },
+    account: {
+      title: 'Выписка и реквизиты счёта',
+      subtitle: 'Баланс, семейный IBAN, офлайн QR-код пополнения и операции выбранного счёта'
+    },
     treasury: {
       title: 'Панель «Центробанка» и эмиссия',
       subtitle: 'Выпуск семейной валюты urub, распределение «себе → семье» и резервы контракта family-core'
     },
     family: {
       title: 'Управление семьёй и кошельками',
-      subtitle: 'Роли участников, автопривязанные счета firma1..., инвайт-коды и детские PIN'
+      subtitle: 'Роли участников, автопривязанные счета firma1..., кликабельные IBAN, инвайт-коды и детские PIN'
     },
     transactions: {
       title: 'Лента транзакций семьи',
-      subtitle: 'Учёт всех операций с интерактивным редактированием категорий и комментариев'
+      subtitle: 'Учёт всех операций с фильтрацией по участникам и счетам, подписями и категориями'
     },
     reports: {
       title: 'Отчёты и статистика трат',
@@ -3627,22 +4155,111 @@
     }
   };
 
+  function getRoleScreenMeta(screen, member) {
+    if (screen === 'dashboard') {
+      if (member.role === 'parent') {
+        return {
+          title: 'Мой кошелёк',
+          subtitle: 'Личные валютные счета (' + member.name + '), переводы, семейные задания и обзор бюджета'
+        };
+      }
+      if (member.role === 'child') {
+        return {
+          title: 'Мой кошелёк',
+          subtitle: 'Детский кошелёк (' + member.name + '): твои счета, задания с наградами, бонусы ★ и копилка'
+        };
+      }
+      return {
+        title: 'Центробанк • Главная и счета семьи',
+        subtitle: 'Личные счета администратора, панель эмиссии Центробанка и все счета членов семьи'
+      };
+    }
+    if (screen === 'account') {
+      const av = state.accountView || { memberId: member.id, denom: 'urub' };
+      const owner = getMember(av.memberId);
+      const dm = getDenomMeta(av.denom);
+      if (member.role === 'child' && owner.id !== member.id) {
+        return {
+          title: 'Мой кошелёк • Доступ ограничен',
+          subtitle: 'В детском кошельке открываются только твои собственные счета'
+        };
+      }
+      return {
+        title: 'Выписка счёта • ' + dm.code + ' ' + dm.symbol + ' (' + owner.name + ')',
+        subtitle: dm.name + ' • реквизиты IBAN, офлайн QR-код и история операций счёта'
+      };
+    }
+    if (screen === 'transactions' && member.role === 'child') {
+      return {
+        title: 'Мои операции',
+        subtitle: 'Твои зачисления, награды за задания, переводы и покупки с подписями'
+      };
+    }
+    if (screen === 'kids' && member.role === 'child') {
+      return {
+        title: 'Бонусы и обмен ★',
+        subtitle: 'Твои заработанные звёзды ★ и мгновенная конвертация в рубли по курсу 1 ★ = 5 ₽'
+      };
+    }
+    if (screen === 'piggy' && member.role === 'child') {
+      return {
+        title: 'Моя копилка с %',
+        subtitle: 'Твои накопления с календарными процентами 24/7'
+      };
+    }
+    return SCREEN_META[screen] || SCREEN_META.dashboard;
+  }
+
   function renderChrome() {
     const activeMember = getActiveMember();
-    const meta = SCREEN_META[state.activeScreen] || SCREEN_META.dashboard;
+    const appShell = document.getElementById('app-shell');
+    if (appShell) {
+      appShell.className = 'app-shell role-' + activeMember.role;
+    }
 
+    const meta = getRoleScreenMeta(state.activeScreen, activeMember);
     document.getElementById('page-title').textContent = meta.title;
     document.getElementById('page-subtitle').textContent = meta.subtitle;
 
-    // Hide Central Bank nav item for non-admin roles
+    // Role-based menu item visibility
     const navTreasuryItem = document.getElementById('nav-item-treasury');
     if (navTreasuryItem) {
       navTreasuryItem.hidden = activeMember.role !== 'admin';
     }
+    const navFamilyItem = document.getElementById('nav-item-family');
+    if (navFamilyItem) {
+      navFamilyItem.hidden = activeMember.role === 'child';
+    }
+    const navReportsItem = document.getElementById('nav-item-reports');
+    if (navReportsItem) {
+      navReportsItem.hidden = activeMember.role === 'child';
+    }
+
+    // Role-based menu labels
+    const lblDash = document.getElementById('nav-label-dashboard');
+    if (lblDash) {
+      lblDash.textContent =
+        activeMember.role === 'admin' ? 'Главная • Балансы' : 'Мой кошелёк';
+    }
+    const lblTx = document.getElementById('nav-label-transactions');
+    if (lblTx) {
+      lblTx.textContent =
+        activeMember.role === 'child' ? 'Мои операции' : 'Лента транзакций';
+    }
+    const lblKids = document.getElementById('nav-label-kids');
+    if (lblKids) {
+      lblKids.textContent =
+        activeMember.role === 'child' ? 'Бонусы и обмен' : 'Детский кабинет';
+    }
+
+    const highlightedNav =
+      state.activeScreen === 'account'
+        ? (state.accountView && state.accountView.backScreen) || 'dashboard'
+        : state.activeScreen;
 
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
       const target = btn.getAttribute('data-screen');
-      btn.classList.toggle('active', target === state.activeScreen);
+      btn.classList.toggle('active', target === highlightedNav);
     });
 
     const familyBadge = document.getElementById('nav-family-badge');
@@ -3783,138 +4400,146 @@
     );
   }
 
-  /* ---------- Screen 1: Dashboard (Главная • Балансы) ---------- */
+  /* ---------- Screen 1: Role-Based Dashboards (Центробанк / Мой кошелёк / Детский кошелёк) ---------- */
 
-  function renderDashboard() {
-    const summary = computeFamilySummary();
-    const activeMember = getActiveMember();
-    const isAdmin = activeMember.role === 'admin';
+  function renderQuickActionsCard(activeMember) {
     const isAdult = isAdultMode();
-    const res = state.treasuryReserves;
+    return (
+      '<div class="card">' +
+      '<div class="card-header" style="margin-bottom:10px;">' +
+      '<div>' +
+      '<h2 class="card-title">Быстрые действия (' +
+      escapeHtml(activeMember.name) +
+      ')</h2>' +
+      '<p class="card-subtitle">Операции сразу отражаются в балансах счетов, выписке и ленте</p>' +
+      '</div>' +
+      '</div>' +
+      '<div class="quick-actions-grid">' +
+      '<div class="qa-qr-pair">' +
+      '<button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-receive" data-testid="qa-qr-receive">' +
+      '<span class="qa-icon" style="background:var(--emerald-50);color:var(--emerald-700);">' +
+      '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect><path d="M14 14h3v3h-3z"></path><path d="M20 14v7h-6"></path></svg>' +
+      '</span>' +
+      '<div style="min-width:0;"><div class="qa-title">Получить по QR</div><div class="qa-desc">QR-счёт и ссылка</div></div>' +
+      '</button>' +
+      '<button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-scan" data-testid="qa-qr-scan">' +
+      '<span class="qa-icon" style="background:var(--violet-50);color:var(--violet-700);">' +
+      '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><line x1="4" y1="12" x2="20" y2="12"></line></svg>' +
+      '</span>' +
+      '<div style="min-width:0;"><div class="qa-title">Сканировать QR</div><div class="qa-desc">Камера / фото в LAN</div></div>' +
+      '</button>' +
+      '</div>' +
+      '<button type="button" class="qa-btn" data-action="open-modal" data-modal="transfer" data-testid="qa-transfer">' +
+      '<span class="qa-icon" style="background:var(--brand-50);color:var(--brand-700);">⇄</span>' +
+      '<div><div class="qa-title">' +
+      (isAdult ? 'Перевод члену семьи' : 'Перевести родным') +
+      '</div><div class="qa-desc">По семейному IBAN или адресу firma1...</div></div>' +
+      '</button>' +
+      '<button type="button" class="qa-btn" data-action="open-modal" data-modal="expense" data-testid="qa-expense">' +
+      '<span class="qa-icon" style="background:var(--rose-50);color:var(--rose-700);">−</span>' +
+      '<div><div class="qa-title">' +
+      (isAdult ? 'Зафиксировать внешнюю трату' : 'Записать покупку') +
+      '</div><div class="qa-desc">С выбором категории и подписью</div></div>' +
+      '</button>' +
+      (isAdult
+        ? '<button type="button" class="qa-btn" data-action="open-modal" data-modal="bonus" data-testid="qa-bonus">' +
+          '<span class="qa-icon" style="background:var(--amber-100);color:var(--amber-700);">★</span>' +
+          '<div><div class="qa-title">Начислить бонусы ребёнку</div><div class="qa-desc">Поощрение за учёбу, помощь по дому или прогресс</div></div>' +
+          '</button>' +
+          '<button type="button" class="qa-btn" data-action="open-modal" data-modal="piggy" data-testid="qa-piggy">' +
+          '<span class="qa-icon" style="background:var(--emerald-50);color:var(--emerald-700);">%</span>' +
+          '<div><div class="qa-title">Пополнить копилку с процентами</div><div class="qa-desc">Отложить на цель с календарным начислением дохода</div></div>' +
+          '</button>'
+        : '') +
+      '</div>' +
+      '</div>'
+    );
+  }
 
-    const centralBankStripHtml = isAdmin
-      ? '<div class="cb-strip-card" data-testid="dashboard-treasury-panel">' +
-        '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
-        '<div>' +
-        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-        '<span class="member-role-pill admin">Панель «Центробанка»</span>' +
-        '<strong style="font-size:14.5px;">Эмиссия семейной валюты и распределение бюджета</strong>' +
-        '</div>' +
-        '<div class="num" style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">' +
-        'Казна (ваш счёт): <strong>' +
-        formatRub(activeMember.balance, false) +
-        '</strong> • Резерв %: <strong>' +
-        formatRub(res.interestReserveRub, false) +
-        '</strong> • Резерв ★: <strong>' +
-        formatRub(res.redemptionReserveRub, false) +
-        '</strong> (' +
-        res.bonusEmissionPool +
-        ' ★ в пуле)' +
-        '</div>' +
-        '</div>' +
-        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-        '<button type="button" class="btn btn-sm btn-amber" data-action="open-modal" data-modal="mint" data-testid="btn-open-mint">+ Выпустить валюту (MsgMint)</button>' +
-        '<button type="button" class="btn btn-sm btn-primary" data-action="navigate" data-screen="treasury" data-testid="btn-open-distribute">⇄ Распределить «себе → семье»</button>' +
-        '<button type="button" class="btn btn-sm btn-outline" data-action="navigate" data-screen="family">Семья и инвайты</button>' +
-        '</div>' +
-        '</div>' +
+  function renderFamilyMemberCardsGrid(activeMember) {
+    return (
+      '<div class="members-grid">' +
+      state.members
+        .map(function (m) {
+          const isCurrent = m.id === activeMember.id;
+          // Own account cards already carry account-card-<id>-<denom> in my-accounts-list above
+          const compactAccountsHtml = renderMemberCompactAccounts(m, !isCurrent);
+          return (
+            '<div class="member-card' +
+            (isCurrent ? ' active-profile' : '') +
+            '" data-testid="member-card-' +
+            escapeHtml(m.id) +
+            '">' +
+            '<div class="member-top">' +
+            '<div class="avatar-lg" style="background:' +
+            escapeHtml(m.color) +
+            '">' +
+            escapeHtml(m.avatar) +
+            '</div>' +
+            '<div style="min-width:0;">' +
+            '<div class="member-name">' +
+            escapeHtml(m.name) +
+            '<span class="member-role-pill ' +
+            escapeHtml(m.role) +
+            '">' +
+            escapeHtml(getRoleTitle(m.role, true)) +
+            '</span>' +
+            '</div>' +
+            '<div class="member-sub">' +
+            escapeHtml(m.relation) +
+            ' • <span class="mono" style="font-size:11px;">' +
+            escapeHtml(shortenAddress(m.address)) +
+            '</span>' +
+            '</div>' +
+            '</div>' +
+            '</div>' +
+            '<div>' +
+            '<div class="member-balance-label">Основной баланс (RUB)</div>' +
+            '<div class="member-balance-val num" data-testid="member-balance-' +
+            escapeHtml(m.id) +
+            '">' +
+            formatRub(m.balance, false) +
+            '</div>' +
+            '</div>' +
+            '<div class="member-accounts-list">' +
+            compactAccountsHtml +
+            '</div>' +
+            '<div class="member-actions">' +
+            '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="member-transactions" data-member-id="' +
+            escapeHtml(m.id) +
+            '">Операции</button>' +
+            (isCurrent
+              ? '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="open-qr-receive" data-testid="member-qr-receive-' +
+                escapeHtml(m.id) +
+                '">Мой QR</button>'
+              : m.role === 'child'
+              ? '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="open-child-cabinet" data-member-id="' +
+                escapeHtml(m.id) +
+                '">Кабинет ★</button>'
+              : '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="member-report" data-member-id="' +
+                escapeHtml(m.id) +
+                '">Отчёт трат</button>') +
+            '</div>' +
+            '</div>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function renderCompactTxPreviewList(txList, emptyText) {
+    if (!txList.length) {
+      return (
+        '<div style="padding:18px 8px;text-align:center;color:var(--text-muted);font-size:13px;">' +
+        escapeHtml(emptyText) +
         '</div>'
-      : '';
-
-    const membersCardsHtml = state.members
-      .map(function (m) {
-        const piggyInfo = getMemberPiggySummary(m.id);
-        const monthSpent = getMemberMonthlyExpense(m.id);
-        const isCurrent = m.id === activeMember.id;
-        return (
-          '<div class="member-card' +
-          (isCurrent ? ' active-profile' : '') +
-          '" data-testid="member-card-' +
-          escapeHtml(m.id) +
-          '">' +
-          '<div class="member-top">' +
-          '<div class="avatar-lg" style="background:' +
-          escapeHtml(m.color) +
-          '">' +
-          escapeHtml(m.avatar) +
-          '</div>' +
-          '<div style="min-width:0;">' +
-          '<div class="member-name">' +
-          escapeHtml(m.name) +
-          '<span class="member-role-pill ' +
-          escapeHtml(m.role) +
-          '">' +
-          escapeHtml(getRoleTitle(m.role, true)) +
-          '</span>' +
-          '</div>' +
-          '<div class="member-sub">' +
-          escapeHtml(m.relation) +
-          ' • <span class="mono" style="font-size:11px;">' +
-          escapeHtml(shortenAddress(m.address)) +
-          '</span>' +
-          '</div>' +
-          '</div>' +
-          '</div>' +
-          '<div>' +
-          '<div class="member-balance-label">Доступно на счёте</div>' +
-          '<div class="member-balance-val num" data-testid="member-balance-' +
-          escapeHtml(m.id) +
-          '">' +
-          formatRub(m.balance, false) +
-          '</div>' +
-          '</div>' +
-          '<div class="member-stats num">' +
-          '<div class="member-stat-row">' +
-          '<span>В копилках с %:</span>' +
-          '<strong>' +
-          (piggyInfo.count > 0 ? formatRub(piggyInfo.total, true) : 'Общая копилка') +
-          '</strong>' +
-          '</div>' +
-          '<div class="member-stat-row">' +
-          '<span>' +
-          (m.role === 'child' ? 'Бонусный баланс:' : 'Траты за 30 дней:') +
-          '</span>' +
-          '<strong>' +
-          (m.role === 'child'
-            ? m.bonuses + ' ★ (' + formatRub(m.bonuses * BONUS_RATE_RUB, false) + ')'
-            : formatRub(monthSpent, false)) +
-          '</strong>' +
-          '</div>' +
-          '</div>' +
-          '<div class="member-actions">' +
-          '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="member-transactions" data-member-id="' +
-          escapeHtml(m.id) +
-          '">Операции</button>' +
-          (isCurrent
-            ? '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="open-qr-receive" data-testid="member-qr-receive-' +
-              escapeHtml(m.id) +
-              '">Мой QR</button>'
-            : m.role === 'child'
-            ? '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="open-child-cabinet" data-member-id="' +
-              escapeHtml(m.id) +
-              '">Кабинет ★</button>'
-            : '<button type="button" class="btn btn-sm btn-outline" style="flex:1" data-action="member-report" data-member-id="' +
-              escapeHtml(m.id) +
-              '">Отчёт трат</button>') +
-          '</div>' +
-          '</div>'
-        );
-      })
-      .join('');
-
-    const recentTxHtml = state.transactions
-      .slice()
-      .sort(function (a, b) { return Date.parse(b.dateIso) - Date.parse(a.dateIso); })
-      .slice(0, 5)
+      );
+    }
+    return txList
       .map(function (tx) {
         const m = getMember(tx.memberId);
         const cat = CATEGORIES[tx.categoryId] || CATEGORIES.groceries;
-        const sign =
-          tx.type === 'income' || tx.type === 'bonus' || tx.type === 'mint'
-            ? '+'
-            : tx.type === 'expense'
-            ? '−'
-            : '⇄ ';
         return (
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--bg-muted);">' +
           '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
@@ -3947,8 +4572,10 @@
         );
       })
       .join('');
+  }
 
-    const piggyPreviewHtml = state.piggyBanks
+  function renderPiggyPreviewCards(piggyList) {
+    return piggyList
       .map(function (p) {
         const owner = getMember(p.ownerId);
         const metrics = computePiggyMetrics(p);
@@ -3985,8 +4612,45 @@
         );
       })
       .join('');
+  }
+
+  function renderAdminDashboard(activeMember, summary) {
+    const res = state.treasuryReserves;
+    const centralBankStripHtml =
+      '<div class="cb-strip-card" data-testid="dashboard-treasury-panel">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
+      '<div>' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+      '<span class="member-role-pill admin">Панель «Центробанка»</span>' +
+      '<strong style="font-size:14.5px;">Эмиссия семейной валюты и распределение бюджета</strong>' +
+      '</div>' +
+      '<div class="num" style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">' +
+      'Казна (ваш счёт): <strong>' +
+      formatRub(activeMember.balance, false) +
+      '</strong> • Резерв %: <strong>' +
+      formatRub(res.interestReserveRub, false) +
+      '</strong> • Резерв ★: <strong>' +
+      formatRub(res.redemptionReserveRub, false) +
+      '</strong> (' +
+      res.bonusEmissionPool +
+      ' ★ в пуле)' +
+      '</div>' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+      '<button type="button" class="btn btn-sm btn-amber" data-action="open-modal" data-modal="mint" data-testid="btn-open-mint">+ Выпустить валюту (MsgMint)</button>' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="navigate" data-screen="treasury" data-testid="btn-open-distribute">⇄ Распределить «себе → семье»</button>' +
+      '<button type="button" class="btn btn-sm btn-outline" data-action="navigate" data-screen="family">Семья и инвайты</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>';
+
+    const recentTx = state.transactions
+      .slice()
+      .sort(function (a, b) { return Date.parse(b.dateIso) - Date.parse(a.dateIso); })
+      .slice(0, 5);
 
     return (
+      '<div data-testid="admin-wallet-view">' +
       renderRoleBanner() +
       centralBankStripHtml +
       '<div class="hero-grid">' +
@@ -3994,7 +4658,7 @@
       '<div>' +
       '<div class="hero-label">' +
       '<span>Общий семейный капитал (счета + копилки с %)</span>' +
-      '<span class="hero-chip">FirmaChain Home Ledger</span>' +
+      '<span class="hero-chip">Центробанк • FirmaChain</span>' +
       '</div>' +
       '<div class="hero-total num" data-testid="family-grand-total">' +
       formatRub(summary.grandTotal, true) +
@@ -4025,79 +4689,633 @@
       '</div>' +
       '</div>' +
       '</div>' +
-      '<div class="card">' +
-      '<div class="card-header" style="margin-bottom:10px;">' +
-      '<div>' +
-      '<h2 class="card-title">Быстрые действия (' +
+      renderQuickActionsCard(activeMember) +
+      '</div>' +
+      '<div class="section-heading-row">' +
+      '<h2 class="card-title">Мои счета (' +
       escapeHtml(activeMember.name) +
-      ')</h2>' +
-      '<p class="card-subtitle">Операции сразу отражаются в балансах, ленте и отчётах</p>' +
+      ' • Центробанк)</h2>' +
+      '<span style="font-size:12px;color:var(--text-muted);">Нажмите на любой счёт для открытия выписки, QR-кода и эмиссии валюты</span>' +
       '</div>' +
-      '</div>' +
-      '<div class="quick-actions-grid">' +
-      '<div class="qa-qr-pair">' +
-      '<button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-receive" data-testid="qa-qr-receive">' +
-      '<span class="qa-icon" style="background:var(--emerald-50);color:var(--emerald-700);">' +
-      '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect><path d="M14 14h3v3h-3z"></path><path d="M20 14v7h-6"></path></svg>' +
-      '</span>' +
-      '<div style="min-width:0;"><div class="qa-title">Получить по QR</div><div class="qa-desc">QR-счёт и ссылка</div></div>' +
-      '</button>' +
-      '<button type="button" class="qa-btn qa-btn-qr" data-action="open-qr-scan" data-testid="qa-qr-scan">' +
-      '<span class="qa-icon" style="background:var(--violet-50);color:var(--violet-700);">' +
-      '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><line x1="4" y1="12" x2="20" y2="12"></line></svg>' +
-      '</span>' +
-      '<div style="min-width:0;"><div class="qa-title">Сканировать QR</div><div class="qa-desc">Камера / фото в LAN</div></div>' +
-      '</button>' +
-      '</div>' +
-      '<button type="button" class="qa-btn" data-action="open-modal" data-modal="transfer" data-testid="qa-transfer">' +
-      '<span class="qa-icon" style="background:var(--brand-50);color:var(--brand-700);">⇄</span>' +
-      '<div><div class="qa-title">Перевод члену семьи</div><div class="qa-desc">Карманные деньги или перевод на другой firma1...</div></div>' +
-      '</button>' +
-      '<button type="button" class="qa-btn" data-action="open-modal" data-modal="expense" data-testid="qa-expense">' +
-      '<span class="qa-icon" style="background:var(--rose-50);color:var(--rose-700);">−</span>' +
-      '<div><div class="qa-title">Зафиксировать внешнюю трату</div><div class="qa-desc">С выбором категории и комментария для отчётов</div></div>' +
-      '</button>' +
-      (isAdult
-        ? '<button type="button" class="qa-btn" data-action="open-modal" data-modal="bonus" data-testid="qa-bonus">' +
-          '<span class="qa-icon" style="background:var(--amber-100);color:var(--amber-700);">★</span>' +
-          '<div><div class="qa-title">Начислить бонусы ребёнку</div><div class="qa-desc">Поощрение за учёбу, помощь по дому или прогресс</div></div>' +
-          '</button>'
-        : '<button type="button" class="qa-btn" data-action="navigate" data-screen="kids" data-testid="qa-convert-bonus">' +
-          '<span class="qa-icon" style="background:var(--amber-100);color:var(--amber-700);">★</span>' +
-          '<div><div class="qa-title">Конвертировать мои бонусы (' +
-          activeMember.bonuses +
-          ' ★)</div><div class="qa-desc">Обменять заработанные звёзды на рубли по курсу 1 ★ = 5 ₽</div></div>' +
-          '</button>') +
-      '<button type="button" class="qa-btn" data-action="open-modal" data-modal="piggy" data-testid="qa-piggy">' +
-      '<span class="qa-icon" style="background:var(--emerald-50);color:var(--emerald-700);">%</span>' +
-      '<div><div class="qa-title">Пополнить копилку с процентами</div><div class="qa-desc">Отложить на цель с календарным начислением дохода</div></div>' +
-      '</button>' +
-      '</div>' +
-      '</div>' +
-      '</div>' +
-      '<div class="card-header" style="margin-bottom:10px;">' +
+      renderMyAccountsList(activeMember) +
+      '<div class="section-heading-row">' +
       '<h2 class="card-title">Счета членов семьи (родители и дети)</h2>' +
-      '<span style="font-size:12px;color:var(--text-muted);">У каждого участника собственный адрес firma1... в реестре</span>' +
+      '<span style="font-size:12px;color:var(--text-muted);">Клик по любому валютному счёту открывает его персональную выписку</span>' +
       '</div>' +
-      '<div class="members-grid">' +
-      membersCardsHtml +
-      '</div>' +
+      renderFamilyMemberCardsGrid(activeMember) +
       '<div class="two-col-grid">' +
       '<div class="card">' +
       '<div class="card-header">' +
-      '<div><h2 class="card-title">Последние операции семьи</h2><p class="card-subtitle">Живая лента с комментариями и категориями</p></div>' +
+      '<div><h2 class="card-title">Последние операции семьи</h2><p class="card-subtitle">Живая лента с подписями и категориями</p></div>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-action="navigate" data-screen="transactions">Вся лента →</button>' +
       '</div>' +
-      '<div>' +
-      recentTxHtml +
-      '</div>' +
+      renderCompactTxPreviewList(recentTx, 'Операций пока нет.') +
       '</div>' +
       '<div class="card">' +
       '<div class="card-header">' +
       '<div><h2 class="card-title">Цели и копилки с %</h2><p class="card-subtitle">Проценты начисляются по календарю 24/7</p></div>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-action="navigate" data-screen="piggy">Подробнее →</button>' +
       '</div>' +
-      piggyPreviewHtml +
+      renderPiggyPreviewCards(state.piggyBanks) +
+      '</div>' +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderParentDashboard(activeMember, summary) {
+    const usdBal = getMemberCurrencyBalance(activeMember, 'USD');
+    const eurBal = getMemberCurrencyBalance(activeMember, 'EUR');
+    const monthSpent = getMemberMonthlyExpense(activeMember.id);
+    const submittedCount = state.tasks.filter(function (t) { return t.status === 'submitted'; }).length;
+
+    const myRecentTx = state.transactions
+      .slice()
+      .sort(function (a, b) { return Date.parse(b.dateIso) - Date.parse(a.dateIso); })
+      .filter(function (tx) {
+        return (
+          tx.memberId === activeMember.id ||
+          tx.toMemberId === activeMember.id ||
+          tx.fromMemberId === activeMember.id
+        );
+      })
+      .slice(0, 5);
+
+    const tasksCompactHtml =
+      '<div style="padding:11px 13px;border-radius:11px;background:var(--amber-50);border:1px solid #fde68a;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+      '<div>' +
+      '<div style="font-weight:700;font-size:13px;color:#92400e;">Задания детей на проверке: <span class="num">' +
+      submittedCount +
+      '</span></div>' +
+      '<div style="font-size:11.5px;color:#78350f;">Подтверждение заданий и начисление наград ★ / ₽ / $ / €</div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-sm btn-amber" data-action="navigate" data-screen="tasks">Открыть задания →</button>' +
+      '</div>';
+
+    return (
+      '<div data-testid="parent-wallet-view">' +
+      renderRoleBanner() +
+      '<div class="hero-grid">' +
+      '<div class="parent-hero-card" data-testid="parent-wallet-hero">' +
+      '<div>' +
+      '<div class="hero-label">' +
+      '<span>Мой кошелёк • ' +
+      escapeHtml(activeMember.name) +
+      ' (' +
+      escapeHtml(activeMember.relation) +
+      ')</span>' +
+      '<span class="hero-chip mono">' +
+      escapeHtml(shortenAddress(activeMember.address)) +
+      '</span>' +
+      '</div>' +
+      '<div class="hero-total num">' +
+      formatRub(activeMember.balance, true) +
+      '</div>' +
+      '</div>' +
+      '<div class="hero-metrics num">' +
+      '<div>' +
+      '<div class="hero-metric-label">Счёт в долларах (USD)</div>' +
+      '<div class="hero-metric-val">' +
+      formatCurrencyAmount(usdBal, 'USD', true) +
+      '</div>' +
+      '</div>' +
+      '<div>' +
+      '<div class="hero-metric-label">Счёт в евро (EUR)</div>' +
+      '<div class="hero-metric-val">' +
+      formatCurrencyAmount(eurBal, 'EUR', true) +
+      '</div>' +
+      '</div>' +
+      '<div>' +
+      '<div class="hero-metric-label">Мои траты за 30 дн.</div>' +
+      '<div class="hero-metric-val">' +
+      formatRub(monthSpent, false) +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      renderQuickActionsCard(activeMember) +
+      '</div>' +
+      '<div class="section-heading-row">' +
+      '<h2 class="card-title">Мои счета (' +
+      escapeHtml(activeMember.name) +
+      ')</h2>' +
+      '<span style="font-size:12px;color:var(--text-muted);">Нажмите на карточку счёта, чтобы открыть выписку, IBAN и QR-код</span>' +
+      '</div>' +
+      renderMyAccountsList(activeMember) +
+      '<div class="two-col-grid">' +
+      '<div class="card">' +
+      '<div class="card-header">' +
+      '<div><h2 class="card-title">Мои последние операции</h2><p class="card-subtitle">Личные траты, входящие переводы и выплаты за задания</p></div>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="member-transactions" data-member-id="' +
+      escapeHtml(activeMember.id) +
+      '">Все мои операции →</button>' +
+      '</div>' +
+      renderCompactTxPreviewList(myRecentTx, 'По вашим счетам пока нет операций.') +
+      '</div>' +
+      '<div class="card">' +
+      '<div class="card-header">' +
+      '<div><h2 class="card-title">Задания и копилки с %</h2><p class="card-subtitle">Проверка детских поручений и накопления</p></div>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="navigate" data-screen="piggy">Все копилки →</button>' +
+      '</div>' +
+      tasksCompactHtml +
+      renderPiggyPreviewCards(state.piggyBanks) +
+      '</div>' +
+      '</div>' +
+      '<section class="parent-family-overview" data-testid="parent-family-overview">' +
+      '<div class="card-header" style="margin-bottom:14px;">' +
+      '<div>' +
+      '<h2 class="card-title">Обзор счетов семьи</h2>' +
+      '<p class="card-subtitle">Быстрый просмотр балансов близких и переход в выписку любого счёта</p>' +
+      '</div>' +
+      '<div class="family-total-pill num">' +
+      '<span>Сводный капитал семьи:</span>' +
+      '<strong style="font-size:15px;color:var(--text-primary);" data-testid="family-grand-total">' +
+      formatRub(summary.grandTotal, true) +
+      '</strong>' +
+      '</div>' +
+      '</div>' +
+      renderFamilyMemberCardsGrid(activeMember) +
+      '</section>' +
+      '</div>'
+    );
+  }
+
+  function renderChildDashboard(activeMember) {
+    const todaySpent = getChildTodaySpent(activeMember.id);
+    const limitRub = activeMember.dailyLimitRub || 1000;
+    const limitPct = Math.min(100, Math.round((todaySpent / Math.max(1, limitRub)) * 100));
+    const leftRub = Math.max(0, roundCents(limitRub - todaySpent));
+
+    const myTasks = state.tasks.filter(function (t) {
+      return (
+        (t.assigneeId === activeMember.id &&
+          (t.status === 'open' || t.status === 'in_progress' || t.status === 'submitted')) ||
+        (!t.assigneeId && t.status === 'open')
+      );
+    });
+
+    const myPiggies = state.piggyBanks.filter(function (p) {
+      return p.ownerId === activeMember.id;
+    });
+
+    const myRecentTx = state.transactions
+      .slice()
+      .sort(function (a, b) { return Date.parse(b.dateIso) - Date.parse(a.dateIso); })
+      .filter(function (tx) {
+        return tx.memberId === activeMember.id || tx.toMemberId === activeMember.id;
+      })
+      .slice(0, 5);
+
+    const tasksPreviewHtml =
+      myTasks.length === 0
+        ? '<div style="font-size:12.5px;color:var(--text-muted);">Сейчас нет активных поручений — загляни позже!</div>'
+        : myTasks
+            .slice(0, 3)
+            .map(function (t) {
+              const rew = formatDenomRaw(t.rewardAmountRaw, t.rewardDenom, true);
+              const isReturned = Boolean(t.rejectReason);
+              return (
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:9px;background:' +
+                (isReturned ? 'var(--rose-50)' : 'var(--bg-subtle)') +
+                ';border:1px solid ' +
+                (isReturned ? '#fecdd3' : 'var(--border-subtle)') +
+                ';font-size:12px;">' +
+                '<span style="font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+                escapeHtml(t.title) +
+                '</span>' +
+                '<span class="chore-reward num" style="flex-shrink:0;">' +
+                escapeHtml(rew) +
+                '</span>' +
+                '</div>'
+              );
+            })
+            .join('');
+
+    const ownPiggyHtml =
+      myPiggies.length === 0
+        ? '<div style="font-size:12.5px;color:var(--text-muted);">Личная копилка пока не открыта.</div>'
+        : myPiggies
+            .map(function (p) {
+              const pm = computePiggyMetrics(p);
+              return (
+                '<div>' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;font-weight:700;">' +
+                '<span>' +
+                escapeHtml(p.title) +
+                '</span>' +
+                '<span style="color:var(--emerald-700);">' +
+                p.annualRatePct +
+                '% годовых</span>' +
+                '</div>' +
+                '<div class="progress-track-lg" style="height:8px;margin:8px 0 6px;">' +
+                '<div class="progress-fill-lg" style="width:' +
+                pm.progressPct +
+                '%"></div>' +
+                '</div>' +
+                '<div class="num" style="font-size:12px;color:var(--text-secondary);">Накоплено: <strong>' +
+                formatRub(pm.totalWithInterest, true) +
+                '</strong> из ' +
+                formatRub(p.target, false) +
+                ' (+' +
+                formatRub(pm.pendingInterest, true) +
+                ' %)</div>' +
+                '</div>'
+              );
+            })
+            .join('');
+
+    return (
+      '<div data-testid="child-wallet-view">' +
+      '<div class="hero-grid">' +
+      '<div class="child-hero-card" data-testid="child-wallet-hero">' +
+      '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+      '<div>' +
+      '<div style="font-size:12px;color:#a7f3d0;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">Детский кошелёк • ' +
+      escapeHtml(activeMember.relation) +
+      '</div>' +
+      '<h2 style="margin:3px 0 0;font-size:24px;font-weight:800;color:#ffffff;">Привет, ' +
+      escapeHtml(activeMember.name) +
+      '!</h2>' +
+      '</div>' +
+      '<button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#ffffff;border:1px solid rgba(255,255,255,0.3);" data-action="open-qr-receive" data-testid="member-qr-receive-' +
+      escapeHtml(activeMember.id) +
+      '">Мой QR-код</button>' +
+      '</div>' +
+      '<div class="child-hero-balances num">' +
+      '<div class="child-hero-stat">' +
+      '<div class="child-hero-stat-label">Карманные рубли (₽)</div>' +
+      '<div class="child-hero-stat-val">' +
+      formatRub(activeMember.balance, false) +
+      '</div>' +
+      '</div>' +
+      '<div class="child-hero-stat">' +
+      '<div class="child-hero-stat-label">Мои бонусы (★)</div>' +
+      '<div class="child-hero-stat-val">' +
+      activeMember.bonuses +
+      ' ★</div>' +
+      '<div style="font-size:11.5px;color:#fde68a;font-weight:600;">≈ ' +
+      formatRub(activeMember.bonuses * BONUS_RATE_RUB, false) +
+      ' к обмену</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="child-limit-box num">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+      '<span>Дневной лимит покупок: <strong>' +
+      formatRub(limitRub, false) +
+      '/день</strong></span>' +
+      '<span>Осталось сегодня: <strong>' +
+      formatRub(leftRub, false) +
+      '</strong></span>' +
+      '</div>' +
+      '<div class="child-limit-track"><div class="child-limit-fill" style="width:' +
+      limitPct +
+      '%"></div></div>' +
+      '</div>' +
+      '</div>' +
+      renderQuickActionsCard(activeMember) +
+      '</div>' +
+      '<div class="section-heading-row">' +
+      '<h2 class="card-title">Мои счета</h2>' +
+      '<span style="font-size:12px;color:var(--text-muted);">Нажми на любой свой счёт, чтобы посмотреть выписку и QR-код</span>' +
+      '</div>' +
+      renderMyAccountsList(activeMember) +
+      '<div class="child-widgets-grid">' +
+      '<div class="child-widget-card tasks-accent" data-testid="child-tasks-widget">' +
+      '<div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
+      '<h3 class="card-title" style="font-size:15px;">Мои задания с наградами</h3>' +
+      '<span class="status-pill available num">' +
+      myTasks.length +
+      ' активн.</span>' +
+      '</div>' +
+      '<div style="display:flex;flex-direction:column;gap:6px;">' +
+      tasksPreviewHtml +
+      '</div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-sm btn-primary" style="width:100%;" data-action="navigate" data-screen="tasks">Перейти к заданиям →</button>' +
+      '</div>' +
+      '<div class="child-widget-card bonus-accent" data-testid="child-convert-widget">' +
+      '<div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
+      '<h3 class="card-title" style="font-size:15px;">Конвертация бонусов ★</h3>' +
+      '<span class="chore-reward num">1 ★ = ' +
+      BONUS_RATE_RUB +
+      ' ₽</span>' +
+      '</div>' +
+      '<p class="card-subtitle" style="margin-bottom:10px;">Обменяй заработанные звёзды на рубли на свой счёт или прямо в копилку</p>' +
+      '<div class="converter-preview num" style="padding:10px 12px;">' +
+      '<span>Доступно: ' +
+      activeMember.bonuses +
+      ' ★</span>' +
+      '<strong>+' +
+      formatRub(activeMember.bonuses * BONUS_RATE_RUB, false) +
+      '</strong>' +
+      '</div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-sm btn-amber" style="width:100%;" data-action="navigate" data-screen="kids">Обменять бонусы ★ →</button>' +
+      '</div>' +
+      '<div class="child-widget-card piggy-accent" data-testid="child-piggy-widget">' +
+      '<div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
+      '<h3 class="card-title" style="font-size:15px;">Моя копилка с %</h3>' +
+      '<span class="status-pill done">24/7 %</span>' +
+      '</div>' +
+      ownPiggyHtml +
+      '</div>' +
+      '<button type="button" class="btn btn-sm btn-emerald" style="width:100%;" data-action="navigate" data-screen="piggy">Открыть мою копилку →</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="card">' +
+      '<div class="card-header">' +
+      '<div><h2 class="card-title">Мои последние операции</h2><p class="card-subtitle">Твои награды, переводы и покупки</p></div>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="navigate" data-screen="transactions">Все мои операции →</button>' +
+      '</div>' +
+      renderCompactTxPreviewList(myRecentTx, 'У тебя пока нет записанных операций.') +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderDashboard() {
+    const summary = computeFamilySummary();
+    const activeMember = getActiveMember();
+    if (activeMember.role === 'child') {
+      return renderChildDashboard(activeMember);
+    }
+    if (activeMember.role === 'parent') {
+      return renderParentDashboard(activeMember, summary);
+    }
+    return renderAdminDashboard(activeMember, summary);
+  }
+
+  /* ---------- Screen 1B: Account Statement (Выписка счёта, #account/<memberId>/<denom>) ---------- */
+
+  function renderAccountStatement() {
+    const activeMember = getActiveMember();
+    const av = state.accountView || { memberId: activeMember.id, denom: 'urub', backScreen: 'dashboard' };
+    const owner = getMember(av.memberId);
+    const denom = getDenomMeta(av.denom).denom;
+    const meta = getDenomMeta(denom);
+
+    if (activeMember.role === 'child' && owner.id !== activeMember.id) {
+      return renderRoleForbiddenCard(
+        'Выписка чужого счёта',
+        'В детском кошельке можно просматривать только свои собственные счета (' +
+          activeMember.name +
+          ').'
+      );
+    }
+
+    const isOwn = owner.id === activeMember.id;
+    const isAdmin = activeMember.role === 'admin';
+    const rawBal = getMemberRawBalance(owner, denom);
+    const balStr =
+      meta.decimals === 0
+        ? rawBal.toLocaleString('ru-RU') + ' ★'
+        : (rawBal / 100).toLocaleString('ru-RU', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+          }) +
+          ' ' +
+          meta.symbol;
+
+    const cleanIban = deriveFamilyIban(owner.address, meta.code);
+    const formattedIban = formatIbanGroups(cleanIban);
+    const payBuilt = buildPaymentUrls(cleanIban, meta.code, '', '');
+    const payUrl = payBuilt.ok
+      ? payBuilt.webUrl
+      : getCanonicalOrigin() + '/pay?v=1&to=' + encodeURIComponent(cleanIban) + '&currency=' + meta.code;
+
+    const switcherTabsHtml = getAccountDenomList()
+      .map(function (dn) {
+        const dm = getDenomMeta(dn);
+        return (
+          '<button type="button" class="seg-btn' +
+          (dn === denom ? ' active' : '') +
+          '" data-action="open-account" data-member-id="' +
+          escapeHtml(owner.id) +
+          '" data-denom="' +
+          escapeHtml(dn) +
+          '">' +
+          escapeHtml(dm.code + ' ' + dm.symbol) +
+          '</button>'
+        );
+      })
+      .join('');
+
+    const accountTxs = state.transactions
+      .slice()
+      .sort(function (a, b) { return Date.parse(b.dateIso) - Date.parse(a.dateIso); })
+      .filter(function (tx) { return txMatchesAccount(tx, owner.id, denom); });
+
+    const txRowsHtml =
+      accountTxs.length === 0
+        ? '<div class="account-tx-empty" data-testid="account-tx-empty">' +
+          '<div style="font-weight:700;font-size:14.5px;color:var(--text-primary);margin-bottom:4px;">По этому счёту (' +
+          escapeHtml(meta.code + ' ' + meta.symbol) +
+          ') пока нет операций</div>' +
+          '<div style="font-size:12.5px;">Отсканируйте QR-код выше, отправьте семейный перевод по IBAN' +
+          (isAdmin ? ' или выполните эмиссию (MsgMint).' : '.') +
+          '</div>' +
+          '</div>'
+        : '<div class="tx-table-head">' +
+          '<div>Операция по счёту</div>' +
+          '<div>Категория (клик для смены)</div>' +
+          '<div>Подпись операции (клик для правки)</div>' +
+          '<div style="text-align:right;">Движение</div>' +
+          '</div>' +
+          accountTxs
+            .map(function (tx) {
+              const entry = getAccountTxEntry(tx, owner.id, denom);
+              const cells = renderTxAnnotationCells(tx);
+              return (
+                '<div class="tx-row" data-testid="tx-row-' +
+                escapeHtml(tx.id) +
+                '">' +
+                '<div class="tx-main">' +
+                '<span class="avatar-sm" style="background:' +
+                escapeHtml(owner.color) +
+                '">' +
+                escapeHtml(entry && entry.sign === '+' ? '+' : '−') +
+                '</span>' +
+                '<div style="min-width:0;">' +
+                '<div class="tx-title" title="' +
+                escapeHtml(tx.title) +
+                '">' +
+                escapeHtml(tx.title) +
+                '</div>' +
+                '<div class="tx-meta">' +
+                '<span>' +
+                escapeHtml(entry ? entry.directionHint : owner.name) +
+                '</span>' +
+                '<span>•</span>' +
+                '<span>' +
+                formatDateRu(tx.dateIso, true) +
+                '</span>' +
+                '<span class="mono" style="font-size:10.5px;color:#94a3b8;">Блок #' +
+                tx.blockHeight +
+                '</span>' +
+                '</div>' +
+                '</div>' +
+                '</div>' +
+                '<div>' +
+                cells.categoryCellHtml +
+                '</div>' +
+                '<div>' +
+                cells.commentCellHtml +
+                '</div>' +
+                '<div class="tx-amount num ' +
+                escapeHtml(entry ? entry.amtClass : tx.type) +
+                '">' +
+                escapeHtml(entry ? entry.amountText : formatTxDisplayAmount(tx)) +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('');
+
+    const backTarget = av.backScreen && av.backScreen !== 'account' ? av.backScreen : 'dashboard';
+
+    return (
+      '<div data-testid="account-statement-screen">' +
+      (activeMember.role !== 'child' ? renderRoleBanner() : '') +
+      '<div class="statement-nav-bar">' +
+      '<button type="button" class="btn btn-outline" data-action="account-back" data-back-screen="' +
+      escapeHtml(backTarget) +
+      '" data-testid="account-back-btn">← Назад</button>' +
+      '<div class="segmented" aria-label="Валютные счета владельца">' +
+      switcherTabsHtml +
+      '</div>' +
+      '</div>' +
+      '<div class="statement-top-grid">' +
+      '<div class="statement-hero-card">' +
+      '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
+      '<div style="display:flex;align-items:center;gap:12px;min-width:0;">' +
+      '<div class="avatar-lg" style="background:' +
+      escapeHtml(owner.color) +
+      '">' +
+      escapeHtml(owner.avatar) +
+      '</div>' +
+      '<div style="min-width:0;">' +
+      '<div class="member-name" data-testid="account-owner-name">' +
+      '<span>' +
+      escapeHtml(owner.name) +
+      '</span>' +
+      '<span class="member-role-pill ' +
+      escapeHtml(owner.role) +
+      '">' +
+      escapeHtml(getRoleTitle(owner.role, true)) +
+      '</span>' +
+      '</div>' +
+      '<div class="member-sub">' +
+      escapeHtml(owner.relation) +
+      (isOwn ? ' • ваш личный счёт' : ' • счёт члена семьи') +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<span class="status-pill available" style="font-size:12px;padding:4px 11px;" data-testid="account-currency-badge">' +
+      escapeHtml(meta.code + ' ' + meta.symbol + ' • ' + meta.name) +
+      '</span>' +
+      '</div>' +
+      '<div>' +
+      '<div style="font-size:12px;color:var(--text-muted);font-weight:600;margin-bottom:2px;">Доступный баланс счёта</div>' +
+      '<div class="statement-balance-big num" data-testid="account-balance">' +
+      escapeHtml(balStr) +
+      '</div>' +
+      (denom === 'ubonus'
+        ? '<div class="num" style="font-size:12.5px;color:var(--amber-700);font-weight:600;margin-top:3px;">Экв. к обмену по курсу семьи: ' +
+          formatRub(rawBal * BONUS_RATE_RUB, false) +
+          ' (1 ★ = ' +
+          BONUS_RATE_RUB +
+          ' ₽)</div>'
+        : '') +
+      '</div>' +
+      '<div class="statement-req-grid">' +
+      '<div class="statement-req-box">' +
+      '<div class="statement-req-label">Семейный IBAN этого счёта (' +
+      escapeHtml(meta.code) +
+      ')</div>' +
+      '<div class="statement-req-val-row">' +
+      '<span class="statement-req-code mono" data-testid="account-iban">' +
+      escapeHtml(formattedIban) +
+      '</span>' +
+      '<button type="button" class="btn btn-sm btn-outline" style="flex-shrink:0;" data-action="copy-account-iban" data-iban="' +
+      escapeHtml(formattedIban) +
+      '" data-label="IBAN ' +
+      escapeHtml(owner.name + ' (' + meta.code + ')') +
+      '" data-testid="account-copy-iban-btn">Копировать IBAN</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="statement-req-box">' +
+      '<div class="statement-req-label">Кошелёк FirmaChain (Bech32)</div>' +
+      '<div class="statement-req-val-row">' +
+      '<span class="statement-req-code mono" data-testid="account-wallet-addr">' +
+      escapeHtml(owner.address) +
+      '</span>' +
+      '<button type="button" class="btn btn-sm btn-ghost" style="flex-shrink:0;" data-action="copy-member-address" data-member-id="' +
+      escapeHtml(owner.id) +
+      '">Копир.</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="account-actions-bar" data-testid="account-actions-bar">' +
+      '<button type="button" class="btn btn-primary" data-action="account-open-transfer" data-member-id="' +
+      escapeHtml(owner.id) +
+      '" data-denom="' +
+      escapeHtml(denom) +
+      '" data-testid="account-action-transfer">' +
+      (isOwn ? '⇄ Перевести' : '⇄ Перевести на этот счёт') +
+      '</button>' +
+      (denom === 'ubonus'
+        ? '<button type="button" class="btn btn-amber" data-action="account-open-convert" data-member-id="' +
+          escapeHtml(owner.id) +
+          '" data-testid="account-action-convert">★ Обменять бонусы ★</button>'
+        : isOwn
+        ? '<button type="button" class="btn btn-outline" data-action="account-open-expense" data-denom="' +
+          escapeHtml(denom) +
+          '" data-testid="account-action-expense">− Записать трату</button>'
+        : '') +
+      '<button type="button" class="btn btn-outline" data-action="account-open-qr" data-member-id="' +
+      escapeHtml(owner.id) +
+      '" data-denom="' +
+      escapeHtml(denom) +
+      '" data-testid="account-action-qr">Получить по QR</button>' +
+      (isAdmin
+        ? '<button type="button" class="btn btn-amber" data-action="account-open-mint" data-member-id="' +
+          escapeHtml(owner.id) +
+          '" data-denom="' +
+          escapeHtml(denom) +
+          '" data-testid="account-action-mint">+ Пополнить / Эмиссия</button>'
+        : '') +
+      '</div>' +
+      '</div>' +
+      '<div class="statement-qr-card">' +
+      '<div style="font-size:12px;font-weight:700;color:var(--text-primary);">QR-код счёта (' +
+      escapeHtml(meta.code + ' ' + meta.symbol) +
+      ')</div>' +
+      '<div class="statement-qr-frame" data-testid="account-qr-code">' +
+      renderQrSvgHtml(payUrl) +
+      '</div>' +
+      '<div style="font-size:11.5px;color:var(--text-muted);line-height:1.35;">Офлайн ISO/IEC 18004 • сканируйте камерой для перевода на IBAN этого счёта</div>' +
+      '<button type="button" class="btn btn-sm btn-outline" style="width:100%;" data-action="copy-raw-text" data-text="' +
+      escapeHtml(payUrl) +
+      '" data-label="платёжная ссылка счёта" data-testid="account-copy-pay-url-btn">Копировать ссылку на оплату</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="card">' +
+      '<div class="card-header">' +
+      '<div>' +
+      '<h2 class="card-title">Выписка операций по счёту (' +
+      accountTxs.length +
+      ')</h2>' +
+      '<p class="card-subtitle">Все зачисления (+) и списания (−) по паре (' +
+      escapeHtml(shortenAddress(owner.address) + ', ' + denom) +
+      ') с инлайн-подписями и категориями</p>' +
+      '</div>' +
+      '</div>' +
+      '<div class="tx-list" data-testid="account-tx-list">' +
+      txRowsHtml +
+      '</div>' +
       '</div>' +
       '</div>'
     );
@@ -4105,22 +5323,58 @@
 
   /* ---------- Screen 2: Transactions Feed (Лента транзакций) ---------- */
 
+  function getEffectiveTxMemberFilter() {
+    const active = getActiveMember();
+    if (active.role === 'child') return active.id;
+    return state.txFilters.memberId || 'all';
+  }
+
   function getFilteredTransactions() {
     const f = state.txFilters;
+    const effectiveMemberId = getEffectiveTxMemberFilter();
+    const denomFilter = f.denom || 'all';
     const q = f.search.trim().toLowerCase();
     return state.transactions
       .slice()
       .sort(function (a, b) { return Date.parse(b.dateIso) - Date.parse(a.dateIso); })
       .filter(function (tx) {
-        if (f.memberId !== 'all' && tx.memberId !== f.memberId && tx.toMemberId !== f.memberId) {
-          return false;
+        if (effectiveMemberId !== 'all' && denomFilter !== 'all') {
+          if (!txMatchesAccount(tx, effectiveMemberId, denomFilter)) return false;
+        } else {
+          if (
+            effectiveMemberId !== 'all' &&
+            tx.memberId !== effectiveMemberId &&
+            tx.toMemberId !== effectiveMemberId &&
+            tx.fromMemberId !== effectiveMemberId
+          ) {
+            return false;
+          }
+          if (denomFilter !== 'all') {
+            const txDenom = getTxDenom(tx);
+            const isBonusConvert = denomFilter === 'ubonus' && tx.type === 'bonus';
+            if (txDenom !== denomFilter && !isBonusConvert) return false;
+          }
         }
         if (f.categoryId !== 'all' && tx.categoryId !== f.categoryId) return false;
         if (f.type !== 'all' && tx.type !== f.type) return false;
         if (q) {
           const catName = (CATEGORIES[tx.categoryId] ? CATEGORIES[tx.categoryId].name : '').toLowerCase();
-          const mName = getMember(tx.memberId).name.toLowerCase();
-          const hay = (tx.title + ' ' + (tx.comment || '') + ' ' + catName + ' ' + mName).toLowerCase();
+          const m = getMember(tx.memberId);
+          const mName = m.name.toLowerCase();
+          const ibanStr = formatIbanGroups(deriveFamilyIban(m.address, getDenomMeta(getTxDenom(tx)).code)).toLowerCase();
+          const hay = (
+            tx.title +
+            ' ' +
+            (tx.comment || '') +
+            ' ' +
+            (tx.txHash || '') +
+            ' ' +
+            catName +
+            ' ' +
+            mName +
+            ' ' +
+            ibanStr
+          ).toLowerCase();
           if (hay.indexOf(q) === -1) return false;
         }
         return true;
@@ -4128,20 +5382,43 @@
   }
 
   function renderTransactions() {
+    const active = getActiveMember();
+    const isChild = active.role === 'child';
     const f = state.txFilters;
+    const effectiveMemberId = getEffectiveTxMemberFilter();
+    const denomFilter = f.denom || 'all';
     const filtered = getFilteredTransactions();
 
     const memberOptions =
-      '<option value="all">Все члены семьи</option>' +
+      '<option value="all">Все участники семьи</option>' +
       state.members
         .map(function (m) {
           return (
             '<option value="' +
             escapeHtml(m.id) +
             '"' +
-            (f.memberId === m.id ? ' selected' : '') +
+            (effectiveMemberId === m.id ? ' selected' : '') +
             '>' +
             escapeHtml(m.name + ' (' + m.relation + ')') +
+            '</option>'
+          );
+        })
+        .join('');
+
+    const denomOptions =
+      '<option value="all"' +
+      (denomFilter === 'all' ? ' selected' : '') +
+      '>Все счета / валюты</option>' +
+      getAccountDenomList()
+        .map(function (dn) {
+          const dm = getDenomMeta(dn);
+          return (
+            '<option value="' +
+            escapeHtml(dn) +
+            '"' +
+            (denomFilter === dn ? ' selected' : '') +
+            '>' +
+            escapeHtml(dm.code + ' ' + dm.symbol + ' — ' + dm.name + ' (' + dn + ')') +
             '</option>'
           );
         })
@@ -4164,101 +5441,50 @@
         })
         .join('');
 
+    let selectedAccountBannerHtml = '';
+    if (effectiveMemberId !== 'all' && denomFilter !== 'all') {
+      const targetMember = getMember(effectiveMemberId);
+      const dm = getDenomMeta(denomFilter);
+      const formattedIban = formatIbanGroups(deriveFamilyIban(targetMember.address, dm.code));
+      const balText = formatDenomRaw(getMemberRawBalance(targetMember, denomFilter), denomFilter, false);
+      selectedAccountBannerHtml =
+        '<div class="tx-account-strip">' +
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">' +
+        '<span class="status-pill available">' +
+        escapeHtml(targetMember.name + ' • ' + dm.code + ' ' + dm.symbol) +
+        '</span>' +
+        '<span class="num">Баланс: <strong>' +
+        escapeHtml(balText) +
+        '</strong></span>' +
+        '<span class="mono" style="font-size:11.5px;color:var(--text-secondary);">IBAN: <strong>' +
+        escapeHtml(formattedIban) +
+        '</strong></span>' +
+        '</div>' +
+        '<button type="button" class="btn btn-sm btn-primary" data-action="open-account" data-member-id="' +
+        escapeHtml(targetMember.id) +
+        '" data-denom="' +
+        escapeHtml(denomFilter) +
+        '" data-testid="tx-open-account-btn">Открыть выписку счёта →</button>' +
+        '</div>';
+    }
+
     const rowsHtml =
       filtered.length === 0
-        ? '<div style="padding:32px;text-align:center;color:var(--text-muted);">По выбранным фильтрам операций не найдено. Сбросьте фильтр, чтобы увидеть всю ленту семьи.</div>'
+        ? '<div style="padding:32px;text-align:center;color:var(--text-muted);">По выбранным фильтрам операций не найдено. Сбросьте фильтры, чтобы увидеть ' +
+          (isChild ? 'все свои операции.' : 'всю ленту семьи.') +
+          '</div>'
         : filtered
             .map(function (tx) {
               const m = getMember(tx.memberId);
-              const cat = CATEGORIES[tx.categoryId] || CATEGORIES.groceries;
-              const sign =
-                tx.type === 'income' || tx.type === 'bonus' || tx.type === 'mint'
-                  ? '+'
-                  : tx.type === 'expense'
-                  ? '−'
-                  : '⇄ ';
-
-              let categoryCellHtml = '';
-              if (state.editingCategoryTxId === tx.id) {
-                const catSelectOpts = Object.keys(CATEGORIES)
-                  .map(function (cid) {
-                    const c = CATEGORIES[cid];
-                    return (
-                      '<option value="' +
-                      escapeHtml(c.id) +
-                      '"' +
-                      (c.id === tx.categoryId ? ' selected' : '') +
-                      '>' +
-                      escapeHtml(c.name) +
-                      '</option>'
-                    );
-                  })
-                  .join('');
-                categoryCellHtml =
-                  '<div class="inline-edit-group">' +
-                  '<select class="inline-input" data-testid="cat-select-' +
-                  escapeHtml(tx.id) +
-                  '" data-change="save-tx-category" data-tx-id="' +
-                  escapeHtml(tx.id) +
-                  '">' +
-                  catSelectOpts +
-                  '</select>' +
-                  '<button type="button" class="btn btn-sm btn-outline" data-action="cancel-tx-category">✕</button>' +
-                  '</div>';
-              } else {
-                categoryCellHtml =
-                  '<button type="button" class="cat-badge" title="Нажмите, чтобы сменить категорию" data-testid="cat-badge-' +
-                  escapeHtml(tx.id) +
-                  '" data-action="edit-tx-category" data-tx-id="' +
-                  escapeHtml(tx.id) +
-                  '">' +
-                  '<span class="cat-dot" style="background:' +
-                  escapeHtml(cat.color) +
-                  '"></span>' +
-                  '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
-                  escapeHtml(cat.name) +
-                  '</span>' +
-                  '<span style="color:var(--text-muted);font-size:11px;">✎</span>' +
-                  '</button>';
-              }
-
-              let commentCellHtml = '';
-              if (state.editingCommentTxId === tx.id) {
-                commentCellHtml =
-                  '<form class="inline-edit-group" data-submit="save-tx-comment" data-tx-id="' +
-                  escapeHtml(tx.id) +
-                  '">' +
-                  '<input type="text" class="inline-input" name="comment" maxlength="140" data-testid="comment-input-' +
-                  escapeHtml(tx.id) +
-                  '" value="' +
-                  escapeHtml(tx.comment || '') +
-                  '" placeholder="Комментарий для семейного учёта..." autofocus />' +
-                  '<button type="submit" class="btn btn-sm btn-primary" data-testid="comment-save-' +
-                  escapeHtml(tx.id) +
-                  '">ОК</button>' +
-                  '<button type="button" class="btn btn-sm btn-outline" data-action="cancel-tx-comment">✕</button>' +
-                  '</form>';
-              } else if (tx.comment && tx.comment.trim()) {
-                commentCellHtml =
-                  '<div class="tx-comment-box">' +
-                  '<span class="tx-comment-text" title="Нажмите для редактирования комментария" data-testid="comment-display-' +
-                  escapeHtml(tx.id) +
-                  '" data-action="edit-tx-comment" data-tx-id="' +
-                  escapeHtml(tx.id) +
-                  '">' +
-                  escapeHtml(tx.comment) +
-                  ' ✎</span>' +
-                  '</div>';
-              } else {
-                commentCellHtml =
-                  '<div class="tx-comment-box">' +
-                  '<button type="button" class="tx-comment-empty" data-testid="comment-add-' +
-                  escapeHtml(tx.id) +
-                  '" data-action="edit-tx-comment" data-tx-id="' +
-                  escapeHtml(tx.id) +
-                  '">+ Добавить комментарий</button>' +
-                  '</div>';
-              }
+              const cells = renderTxAnnotationCells(tx);
+              const entryForSelected =
+                effectiveMemberId !== 'all' && denomFilter !== 'all'
+                  ? getAccountTxEntry(tx, effectiveMemberId, denomFilter)
+                  : null;
+              const amtClass = entryForSelected ? entryForSelected.amtClass : tx.type;
+              const amtText = entryForSelected
+                ? entryForSelected.amountText
+                : formatTxDisplayAmount(tx);
 
               return (
                 '<div class="tx-row" data-testid="tx-row-' +
@@ -4279,6 +5505,7 @@
                 '<div class="tx-meta">' +
                 '<span>' +
                 escapeHtml(m.name) +
+                (tx.toMemberId ? ' → ' + escapeHtml(getMember(tx.toMemberId).name) : '') +
                 '</span>' +
                 '<span>•</span>' +
                 '<span>' +
@@ -4291,15 +5518,15 @@
                 '</div>' +
                 '</div>' +
                 '<div>' +
-                categoryCellHtml +
+                cells.categoryCellHtml +
                 '</div>' +
                 '<div>' +
-                commentCellHtml +
+                cells.commentCellHtml +
                 '</div>' +
                 '<div class="tx-amount num ' +
-                escapeHtml(tx.type) +
+                escapeHtml(amtClass) +
                 '">' +
-                escapeHtml(formatTxDisplayAmount(tx)) +
+                escapeHtml(amtText) +
                 '</div>' +
                 '</div>'
               );
@@ -4307,14 +5534,16 @@
             .join('');
 
     return (
-      renderRoleBanner() +
+      (isChild ? '' : renderRoleBanner()) +
       '<div class="card">' +
       '<div class="card-header">' +
       '<div>' +
-      '<h2 class="card-title">Операции и семейная бухгалтерия (' +
+      '<h2 class="card-title">' +
+      (isChild ? 'Мои операции' : 'Операции и семейная бухгалтерия') +
+      ' (' +
       filtered.length +
       ')</h2>' +
-      '<p class="card-subtitle">Суммы зафиксированы в реестре FirmaChain, а категории и комментарии свободно редактируются в локальной БД SQLite WAL</p>' +
+      '<p class="card-subtitle">Суммы зафиксированы в реестре FirmaChain, а категории и подписи редактируются в локальной БД SQLite WAL</p>' +
       '</div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
       '<button type="button" class="btn btn-outline" data-action="open-qr-scan">Скан QR</button>' +
@@ -4323,49 +5552,58 @@
       '</div>' +
       '</div>' +
       '<div class="filters-bar">' +
-      '<select class="filter-control" data-testid="filter-member" data-change="tx-filter-member">' +
+      '<select class="filter-control" data-testid="tx-member-filter" data-change="tx-filter-member"' +
+      (isChild ? ' hidden' : '') +
+      '>' +
       memberOptions +
       '</select>' +
-      '<select class="filter-control" data-testid="filter-category" data-change="tx-filter-category">' +
-      categoryOptions +
+      (isChild
+        ? '<span class="status-pill done" style="padding:6px 11px;font-size:12px;">Участник: ' +
+          escapeHtml(active.name) +
+          '</span>'
+        : '') +
+      '<select class="filter-control" data-testid="tx-denom-filter" data-change="tx-filter-denom">' +
+      denomOptions +
       '</select>' +
-      '<select class="filter-control" data-testid="filter-type" data-change="tx-filter-type">' +
+      '<select class="filter-control" id="tx-kind-filter" data-testid="tx-kind-filter" data-change="tx-filter-type">' +
       '<option value="all"' +
       (f.type === 'all' ? ' selected' : '') +
       '>Все типы операций</option>' +
       '<option value="expense"' +
       (f.type === 'expense' ? ' selected' : '') +
       '>Только траты (расходы)</option>' +
-      '<option value="mint"' +
-      (f.type === 'mint' ? ' selected' : '') +
-      '>Эмиссия Центробанка</option>' +
-      '<option value="income"' +
-      (f.type === 'income' ? ' selected' : '') +
-      '>Поступления и доходы</option>' +
-      '<option value="savings"' +
-      (f.type === 'savings' ? ' selected' : '') +
-      '>Отчисления в копилки</option>' +
-      '<option value="bonus"' +
-      (f.type === 'bonus' ? ' selected' : '') +
-      '>Конвертация бонусов</option>' +
-      '<option value="task_reward"' +
-      (f.type === 'task_reward' ? ' selected' : '') +
-      '>Награды за задания</option>' +
       '<option value="transfer"' +
       (f.type === 'transfer' ? ' selected' : '') +
       '>Внутренние переводы</option>' +
+      '<option value="mint"' +
+      (f.type === 'mint' ? ' selected' : '') +
+      '>Эмиссия Центробанка</option>' +
+      '<option value="task_reward"' +
+      (f.type === 'task_reward' ? ' selected' : '') +
+      '>Награды за задания</option>' +
+      '<option value="bonus"' +
+      (f.type === 'bonus' ? ' selected' : '') +
+      '>Конвертация бонусов</option>' +
+      '<option value="savings"' +
+      (f.type === 'savings' ? ' selected' : '') +
+      '>Отчисления в копилки</option>' +
+      '<option value="income"' +
+      (f.type === 'income' ? ' selected' : '') +
+      '>Поступления и доходы</option>' +
       '</select>' +
-      '<input type="search" class="filter-control filter-search" data-testid="filter-search" data-input="tx-filter-search" value="' +
+      '<select class="filter-control" data-testid="filter-category" data-change="tx-filter-category">' +
+      categoryOptions +
+      '</select>' +
+      '<input type="search" id="tx-search-input" class="filter-control filter-search" data-testid="tx-search-input" data-input="tx-filter-search" value="' +
       escapeHtml(f.search) +
-      '" placeholder="Поиск по описанию, участнику или комментарию..." />' +
-      (f.memberId !== 'all' || f.categoryId !== 'all' || f.type !== 'all' || f.search
-        ? '<button type="button" class="btn btn-sm btn-outline" data-action="reset-tx-filters">Сбросить</button>'
-        : '') +
+      '" placeholder="Поиск по описанию, подписи, IBAN или участнику..." />' +
+      '<button type="button" class="btn btn-sm btn-outline" data-action="reset-tx-filters" data-testid="tx-reset-filters-btn">Сбросить</button>' +
       '</div>' +
+      selectedAccountBannerHtml +
       '<div class="tx-table-head">' +
       '<div>Операция и участник</div>' +
       '<div>Категория (клик для смены)</div>' +
-      '<div>Комментарий (клик для правки)</div>' +
+      '<div>Подпись / комментарий (клик для правки)</div>' +
       '<div style="text-align:right;">Сумма</div>' +
       '</div>' +
       '<div class="tx-list">' +
@@ -4466,14 +5704,17 @@
 
   function renderReports() {
     const activeMember = getActiveMember();
+    if (activeMember.role === 'child') {
+      return renderRoleBanner() + renderRoleForbiddenCard('Отчёты и траты');
+    }
     const pMeta = getPeriodMeta(state.reportPeriod);
     const nowMs = getEffectiveNowMs();
     const cutoffMs = nowMs - pMeta.days * DAY_MS;
 
-    // Внешние траты семьи (внутренние переводы transfer и копилки savings автоматически исключены)
+    // Внешние траты семьи в рублях (внутренние переводы transfer и копилки savings автоматически исключены)
     const allPeriodExpenses = state.transactions.filter(function (tx) {
       const ts = Date.parse(tx.dateIso);
-      return tx.type === 'expense' && ts >= cutoffMs && ts <= nowMs + DAY_MS;
+      return tx.type === 'expense' && getTxDenom(tx) === 'urub' && ts >= cutoffMs && ts <= nowMs + DAY_MS;
     });
 
     const familyTotalPeriod = allPeriodExpenses.reduce(function (acc, tx) {
@@ -5315,12 +6556,14 @@
   /* ---------- Screen 4B: Kids Cabinet (Детский кабинет) ---------- */
 
   function renderKidsCabinet() {
+    const activeMember = getActiveMember();
     const isAdult = isAdultMode();
     const children = state.members.filter(function (m) { return m.role === 'child'; });
-    const child =
-      children.find(function (c) { return c.id === state.kidsSelectedChildId; }) ||
-      children[0] ||
-      getActiveMember();
+    const child = !isAdult
+      ? activeMember
+      : children.find(function (c) { return c.id === state.kidsSelectedChildId; }) ||
+        children[0] ||
+        activeMember;
     const piggyInfo = getMemberPiggySummary(child.id);
 
     const maxConvert = child.bonuses;
@@ -5416,26 +6659,31 @@
       .join('');
 
     return (
-      renderRoleBanner() +
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap;">' +
-      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
-      '<span style="font-size:13px;font-weight:700;color:var(--text-secondary);">Детский кабинет:</span>' +
-      '<div class="segmented" data-testid="kids-child-switcher">' +
-      children
-        .map(function (c) {
-          return (
-            '<button type="button" class="seg-btn' +
-            (c.id === child.id ? ' active' : '') +
-            '" data-action="select-kid" data-child-id="' +
-            escapeHtml(c.id) +
-            '">' +
-            escapeHtml(c.name + ' (' + c.bonuses + ' ★)') +
-            '</button>'
-          );
-        })
-        .join('') +
-      '</div>' +
-      '</div>' +
+      (isAdult ? renderRoleBanner() : '') +
+      (isAdult
+        ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap;">' +
+          '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+          '<span style="font-size:13px;font-weight:700;color:var(--text-secondary);">Детский кабинет:</span>' +
+          '<div class="segmented" data-testid="kids-child-switcher">' +
+          children
+            .map(function (c) {
+              return (
+                '<button type="button" class="seg-btn' +
+                (c.id === child.id ? ' active' : '') +
+                '" data-action="select-kid" data-child-id="' +
+                escapeHtml(c.id) +
+                '">' +
+                escapeHtml(c.name + ' (' + c.bonuses + ' ★)') +
+                '</button>'
+              );
+            })
+            .join('') +
+          '</div>' +
+          '</div>'
+        : '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap;">' +
+          '<div style="font-size:13.5px;font-weight:700;color:var(--emerald-700);">Твои заработанные бонусы ★ и обмен в рубли (' +
+          escapeHtml(child.name) +
+          ')</div>') +
       (isAdult
         ? '<button type="button" class="btn btn-amber" data-action="open-modal" data-modal="bonus">★ Начислить бонус напрямую</button>'
         : '') +
@@ -5573,14 +6821,19 @@
   /* ---------- Screen 5: Piggy Bank with Calendar Interest (Копилка с процентами) ---------- */
 
   function renderPiggyBank() {
+    const activeMember = getActiveMember();
+    const isChild = activeMember.role === 'child';
+    const visiblePiggies = isChild
+      ? state.piggyBanks.filter(function (p) { return p.ownerId === activeMember.id; })
+      : state.piggyBanks;
+    const pool = visiblePiggies.length > 0 ? visiblePiggies : state.piggyBanks;
     const selected =
-      state.piggyBanks.find(function (p) { return p.id === state.selectedPiggyId; }) ||
-      state.piggyBanks[0];
+      pool.find(function (p) { return p.id === state.selectedPiggyId; }) || pool[0];
     const owner = getMember(selected.ownerId);
     const m = computePiggyMetrics(selected);
     const effNowIso = new Date(getEffectiveNowMs()).toISOString();
 
-    const selectorHtml = state.piggyBanks
+    const selectorHtml = pool
       .map(function (p) {
         const po = getMember(p.ownerId);
         const pm = computePiggyMetrics(p);
@@ -5814,7 +7067,9 @@
   }
 
   function computeQrReceiveModel() {
-    const active = getActiveMember();
+    const active = state.qrReceive.targetMemberId
+      ? getMember(state.qrReceive.targetMemberId)
+      : getActiveMember();
     const cur = CURRENCIES[state.qrReceive.currency] || CURRENCIES.RUB;
     const iban = deriveFamilyIban(active.address, cur.code);
     const recipientVal = state.qrReceive.recipientMode === 'address' ? active.address : iban;
@@ -6440,24 +7695,34 @@
     let html = '';
 
     if (kind === 'transfer') {
+      const ctx = extraMemberId && typeof extraMemberId === 'object' ? extraMemberId : {};
+      const selDenom = ctx.denom && DENOM_META[ctx.denom] ? ctx.denom : 'urub';
+      const dm = getDenomMeta(selDenom);
       const fromOpts = state.members
         .filter(function (m) { return isAdult || m.id === active.id; })
         .map(function (m) {
+          const balText = formatDenomRaw(getMemberRawBalance(m, selDenom), selDenom, false);
           return (
             '<option value="' +
             escapeHtml(m.id) +
             '"' +
             (m.id === active.id ? ' selected' : '') +
             '>' +
-            escapeHtml(m.name + ' — доступно ' + formatRub(m.balance, false)) +
+            escapeHtml(m.name + ' — доступно ' + balText) +
             '</option>'
           );
         })
         .join('');
-      const defaultTarget = state.members.find(function (m) { return m.id !== active.id; });
+      const fallbackTarget = state.members.find(function (m) { return m.id !== active.id; }) || active;
+      const targetId =
+        ctx.toId && ctx.toId !== active.id
+          ? getMember(ctx.toId).id
+          : fallbackTarget.id;
+      const targetMember = getMember(targetId);
+      const targetIban = formatIbanGroups(deriveFamilyIban(targetMember.address, dm.code));
       const toOpts = state.members
         .map(function (m) {
-          const sel = defaultTarget && m.id === defaultTarget.id ? ' selected' : '';
+          const sel = m.id === targetId ? ' selected' : '';
           return (
             '<option value="' +
             escapeHtml(m.id) +
@@ -6469,6 +7734,22 @@
           );
         })
         .join('');
+      const denomOpts = getAccountDenomList()
+        .map(function (dn) {
+          const meta = getDenomMeta(dn);
+          return (
+            '<option value="' +
+            escapeHtml(dn) +
+            '"' +
+            (dn === selDenom ? ' selected' : '') +
+            '>' +
+            escapeHtml(meta.code + ' ' + meta.symbol + ' — ' + meta.name) +
+            '</option>'
+          );
+        })
+        .join('');
+      const defAmount =
+        dm.decimals === 0 ? '25' : selDenom === 'urub' ? '1000' : '25.00';
 
       html =
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">' +
@@ -6479,13 +7760,29 @@
         '</div>' +
         '</div>' +
         '<form data-submit="modal-transfer">' +
-        '<div class="form-field"><label>Со счёта</label><select name="fromId" class="form-input" data-testid="transfer-from-select">' +
+        '<div class="modal-grid-2">' +
+        '<div class="form-field"><label>Со счёта отправителя</label><select name="fromId" class="form-input" data-testid="transfer-from-select" data-change="transfer-modal-sync">' +
         fromOpts +
         '</select></div>' +
-        '<div class="form-field"><label>Получатель</label><select name="toId" class="form-input" data-testid="transfer-to-select">' +
+        '<div class="form-field"><label>Валюта счёта</label><select name="denom" class="form-input" data-testid="transfer-denom-select" data-change="transfer-modal-sync">' +
+        denomOpts +
+        '</select></div>' +
+        '</div>' +
+        '<div class="form-field"><label>Получатель</label><select name="toId" class="form-input" data-testid="transfer-to-select" data-change="transfer-modal-sync">' +
         toOpts +
         '</select></div>' +
-        '<div class="form-field"><label>Сумма перевода (₽)</label><input type="number" name="amount" class="form-input num" data-testid="transfer-amount-input" min="10" max="500000" value="1000" required /></div>' +
+        '<div class="form-field"><label>Семейный IBAN счёта получателя</label><input type="text" name="toIban" id="transfer-to-iban" class="form-input mono" data-testid="transfer-iban-input" value="' +
+        escapeHtml(targetIban) +
+        '" readonly /></div>' +
+        '<div class="form-field"><label id="transfer-amount-label">Сумма перевода (' +
+        escapeHtml(dm.code + ' ' + dm.symbol) +
+        ')</label><input type="number" name="amount" id="transfer-amount-field" class="form-input num" data-testid="transfer-amount-input" min="' +
+        (dm.decimals === 0 ? '1' : '0.01') +
+        '" max="500000" step="' +
+        (dm.decimals === 0 ? '1' : '0.01') +
+        '" value="' +
+        defAmount +
+        '" required /></div>' +
         '<div class="form-field"><label>Комментарий</label><input type="text" name="comment" class="form-input" data-testid="transfer-comment-input" placeholder="Например: Карманные деньги на неделю" value="Карманные деньги на неделю" /></div>' +
         '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">' +
         '<button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>' +
@@ -6569,6 +7866,26 @@
         '</div>' +
         '</form>';
     } else if (kind === 'expense') {
+      const ctx = extraMemberId && typeof extraMemberId === 'object' ? extraMemberId : {};
+      const selDenom =
+        ctx.denom && DENOM_META[ctx.denom] && ctx.denom !== 'ubonus' ? ctx.denom : 'urub';
+      const dm = getDenomMeta(selDenom);
+      const availText = formatDenomRaw(getMemberRawBalance(active, selDenom), selDenom, false);
+      const expenseDenomOpts = ['urub', 'uusd', 'ueur']
+        .map(function (dn) {
+          const meta = getDenomMeta(dn);
+          const b = formatDenomRaw(getMemberRawBalance(active, dn), dn, false);
+          return (
+            '<option value="' +
+            escapeHtml(dn) +
+            '"' +
+            (dn === selDenom ? ' selected' : '') +
+            '>' +
+            escapeHtml(meta.code + ' ' + meta.symbol + ' (доступно ' + b + ')') +
+            '</option>'
+          );
+        })
+        .join('');
       const catOpts = EXPENSE_CATEGORY_IDS
         .map(function (cid) {
           const c = CATEGORIES[cid];
@@ -6584,6 +7901,7 @@
             formatRub(getChildTodaySpent(active.id), false) +
             ').</div>'
           : '';
+      const defExpenseVal = selDenom === 'urub' ? '450' : '15.00';
 
       html =
         '<h3 class="card-title" style="font-size:17px;margin-bottom:14px;">Фиксация внешней траты (' +
@@ -6592,31 +7910,90 @@
         childLimitHint +
         '<form data-submit="modal-expense">' +
         '<input type="hidden" name="txType" value="expense" />' +
+        '<div class="form-field"><label>Счёт списания</label><select name="denom" class="form-input" data-testid="expense-denom-select">' +
+        expenseDenomOpts +
+        '</select></div>' +
         '<div class="form-field"><label>Описание покупки / расхода</label><input type="text" name="title" class="form-input" data-testid="expense-title-input" placeholder="Например: Покупка фруктов и молока" value="Фермерская лавка — продукты к ужину" required /></div>' +
         '<div class="form-field"><label>Категория семейного учёта</label><select name="categoryId" class="form-input" data-testid="expense-category-select">' +
         catOpts +
         '</select></div>' +
-        '<div class="form-field"><label>Сумма (₽, доступно ' +
-        formatRub(active.balance, false) +
-        ')</label><input type="number" name="amount" class="form-input num" data-testid="expense-amount-input" min="1" max="1000000" value="450" required /></div>' +
-        '<div class="form-field"><label>Комментарий (сохраняется в SQLite WAL)</label><input type="text" name="comment" class="form-input" data-testid="expense-comment-input" placeholder="Заметка для отчётов семьи" value="Свежие ягоды и хлеб" /></div>' +
+        '<div class="form-field"><label>Сумма (' +
+        escapeHtml(dm.code + ' ' + dm.symbol + ', доступно ' + availText) +
+        ')</label><input type="number" name="amount" class="form-input num" data-testid="expense-amount-input" min="0.01" max="1000000" step="0.01" value="' +
+        defExpenseVal +
+        '" required /></div>' +
+        '<div class="form-field"><label>Подпись / комментарий (сохраняется в SQLite WAL)</label><input type="text" name="comment" class="form-input" data-testid="expense-comment-input" placeholder="Заметка для выписки и отчётов семьи" value="Свежие ягоды и хлеб" /></div>' +
         '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">' +
         '<button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>' +
         '<button type="submit" class="btn btn-primary" data-testid="expense-submit-btn">Записать трату</button>' +
         '</div>' +
         '</form>';
     } else if (kind === 'mint' && isAdminMode()) {
+      const ctx = extraMemberId && typeof extraMemberId === 'object' ? extraMemberId : {};
+      const targetOwner = ctx.targetMemberId ? getMember(ctx.targetMemberId) : active;
+      const selDenom = ctx.denom && DENOM_META[ctx.denom] ? ctx.denom : 'urub';
+      const dm = getDenomMeta(selDenom);
+      const targetIban = formatIbanGroups(deriveFamilyIban(targetOwner.address, dm.code));
+      const ownerOpts = state.members
+        .map(function (m) {
+          return (
+            '<option value="' +
+            escapeHtml(m.id) +
+            '"' +
+            (m.id === targetOwner.id ? ' selected' : '') +
+            '>' +
+            escapeHtml(m.name + ' (' + getRoleTitle(m.role, true) + ')') +
+            '</option>'
+          );
+        })
+        .join('');
+      const mintDenomOpts = getAccountDenomList()
+        .map(function (dn) {
+          const meta = getDenomMeta(dn);
+          return (
+            '<option value="' +
+            escapeHtml(dn) +
+            '"' +
+            (dn === selDenom ? ' selected' : '') +
+            '>' +
+            escapeHtml(meta.code + ' ' + meta.symbol + ' (' + dn + ')') +
+            '</option>'
+          );
+        })
+        .join('');
+      const defMintAmt = dm.decimals === 0 ? '100' : selDenom === 'urub' ? '30000' : '250';
+
       html =
-        '<h3 class="card-title" style="font-size:17px;margin-bottom:14px;">Выпуск валюты «Центробанка» (MsgMint urub)</h3>' +
-        '<form data-submit="treasury-mint-form">' +
-        '<div class="form-field"><label>Сумма выпуска себе в казну (₽)</label><input type="number" name="amount" class="form-input num" data-testid="modal-mint-amount" min="100" max="10000000" step="100" value="30000" required /></div>' +
-        '<div class="form-field"><label>Основание эмиссии</label><input type="text" name="comment" class="form-input" value="Пополнение семейной казны" required /></div>' +
-        '<div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">Средства выпускаются в on-chain модуле <code>x/token</code> на ваш счёт <code>' +
-        escapeHtml(shortenAddress(active.address)) +
-        '</code>, после чего их можно распределить членам семьи.</div>' +
+        '<h3 class="card-title" style="font-size:17px;margin-bottom:14px;">Пополнение / Эмиссия «Центробанка» (MsgMint)</h3>' +
+        '<form data-submit="modal-account-mint">' +
+        '<div class="modal-grid-2">' +
+        '<div class="form-field"><label>Получатель эмиссии</label><select name="targetMemberId" class="form-input" data-testid="modal-mint-recipient">' +
+        ownerOpts +
+        '</select></div>' +
+        '<div class="form-field"><label>Валюта (denom)</label><select name="denom" class="form-input" data-testid="modal-mint-denom">' +
+        mintDenomOpts +
+        '</select></div>' +
+        '</div>' +
+        '<div class="form-field"><label>Сумма выпуска (' +
+        escapeHtml(dm.code + ' ' + dm.symbol) +
+        ')</label><input type="number" name="amount" class="form-input num" data-testid="modal-mint-amount" min="' +
+        (dm.decimals === 0 ? '1' : '0.01') +
+        '" max="10000000" step="' +
+        (dm.decimals === 0 ? '1' : '0.01') +
+        '" value="' +
+        defMintAmt +
+        '" required /></div>' +
+        '<div class="form-field"><label>Основание эмиссии</label><input type="text" name="comment" class="form-input" data-testid="modal-mint-comment" value="Пополнение счёта Центробанком семьи" required /></div>' +
+        '<div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">Целевой счёт IBAN: <code class="mono">' +
+        escapeHtml(targetIban) +
+        '</code> (<code>' +
+        escapeHtml(shortenAddress(targetOwner.address)) +
+        '</code>).</div>' +
         '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">' +
         '<button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>' +
-        '<button type="submit" class="btn btn-amber" data-testid="modal-mint-submit">Выпустить ₽</button>' +
+        '<button type="submit" class="btn btn-amber" data-testid="modal-mint-submit">Выпустить ' +
+        escapeHtml(dm.symbol) +
+        '</button>' +
         '</div>' +
         '</form>';
     } else if (kind === 'add-member' && isAdminMode()) {
@@ -6865,6 +8242,7 @@
 
   function closeModal() {
     stopQrCameraStream();
+    state.qrReceive.targetMemberId = null;
     const backdrop = document.getElementById('modal-backdrop');
     const body = document.getElementById('modal-body');
     if (body) body.className = 'modal-card';
@@ -6889,7 +8267,9 @@
     renderChrome();
 
     const container = document.getElementById('screen-container');
-    if (state.activeScreen === 'treasury') {
+    if (state.activeScreen === 'account') {
+      container.innerHTML = renderAccountStatement();
+    } else if (state.activeScreen === 'treasury') {
       container.innerHTML = renderTreasuryScreen();
     } else if (state.activeScreen === 'family') {
       container.innerHTML = renderFamilyManagement();
@@ -6912,6 +8292,8 @@
     const m = getMember(memberId);
     state.activeMemberId = m.id;
     state.tasksError = null;
+    state.editingCommentTxId = null;
+    state.editingCategoryTxId = null;
     if (m.role === 'admin') {
       state.lastAdminId = m.id;
     } else if (m.role === 'parent') {
@@ -6924,7 +8306,39 @@
     }
     if (state.activeScreen === 'treasury' && m.role !== 'admin') {
       state.activeScreen = 'dashboard';
+      replaceCleanScreenUrl('dashboard');
+    } else if (
+      m.role === 'child' &&
+      (state.activeScreen === 'family' ||
+        state.activeScreen === 'reports' ||
+        (state.activeScreen === 'account' &&
+          state.accountView &&
+          state.accountView.memberId !== m.id))
+    ) {
+      state.activeScreen = 'dashboard';
+      replaceCleanScreenUrl('dashboard');
     }
+  }
+
+  function openAccountStatement(memberId, denom) {
+    const targetMember = getMember(memberId);
+    const cleanDenom = getDenomMeta(denom).denom;
+    const prevBack =
+      state.activeScreen !== 'account'
+        ? state.activeScreen
+        : (state.accountView && state.accountView.backScreen) || 'dashboard';
+    state.accountView = {
+      memberId: targetMember.id,
+      denom: cleanDenom,
+      backScreen: prevBack
+    };
+    state.isAuthenticated = true;
+    state.activeScreen = 'account';
+    state.editingCommentTxId = null;
+    state.editingCategoryTxId = null;
+    replaceCleanScreenUrl('account/' + targetMember.id + '/' + cleanDenom);
+    render();
+    if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
   }
 
   function replaceCleanScreenUrl(screenOrHash) {
@@ -6976,6 +8390,7 @@
     state.editingCategoryTxId = null;
     replaceCleanScreenUrl(screen);
     render();
+    if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
   }
 
   /* ---------- Event Delegation ---------- */
@@ -7096,7 +8511,61 @@
       render();
       showToast('Ожидающий переход по платёжной ссылке отменён');
     } else if (action === 'open-qr-receive') {
+      state.qrReceive.targetMemberId = null;
       openQrReceiveModal();
+    } else if (action === 'copy-account-iban') {
+      e.stopPropagation();
+      copyTextToClipboard(
+        target.getAttribute('data-iban') || '',
+        target.getAttribute('data-label') || 'IBAN'
+      );
+    } else if (action === 'copy-raw-text') {
+      e.stopPropagation();
+      copyTextToClipboard(
+        target.getAttribute('data-text') || '',
+        target.getAttribute('data-label') || 'ссылка'
+      );
+    } else if (action === 'open-account') {
+      openAccountStatement(
+        target.getAttribute('data-member-id') || state.activeMemberId,
+        target.getAttribute('data-denom') || 'urub'
+      );
+    } else if (action === 'account-back') {
+      const backScreen = target.getAttribute('data-back-screen') || 'dashboard';
+      navigateTo(SCREEN_META[backScreen] ? backScreen : 'dashboard');
+    } else if (action === 'account-open-transfer') {
+      const ownerId = target.getAttribute('data-member-id') || state.activeMemberId;
+      const denom = target.getAttribute('data-denom') || 'urub';
+      const active = getActiveMember();
+      openModal('transfer', {
+        denom: denom,
+        toId: ownerId !== active.id ? ownerId : null
+      });
+    } else if (action === 'account-open-expense') {
+      openModal('expense', { denom: target.getAttribute('data-denom') || 'urub' });
+    } else if (action === 'account-open-convert') {
+      const ownerId = target.getAttribute('data-member-id');
+      const owner = ownerId ? getMember(ownerId) : null;
+      if (owner && owner.role === 'child') {
+        state.kidsSelectedChildId = owner.id;
+      }
+      navigateTo('kids');
+    } else if (action === 'account-open-qr') {
+      const ownerId = target.getAttribute('data-member-id') || state.activeMemberId;
+      const dm = getDenomMeta(target.getAttribute('data-denom') || 'urub');
+      state.qrReceive.targetMemberId = ownerId;
+      state.qrReceive.currency = dm.code;
+      state.qrReceive.recipientMode = 'iban';
+      if (dm.decimals === 0 && state.qrReceive.amount && state.qrReceive.amount.indexOf('.') !== -1) {
+        state.qrReceive.amount = String(Math.max(1, Math.round(Number(state.qrReceive.amount) || 50)));
+      }
+      openQrReceiveModal();
+    } else if (action === 'account-open-mint') {
+      if (!isAdminMode()) return;
+      openModal('mint', {
+        targetMemberId: target.getAttribute('data-member-id') || state.activeMemberId,
+        denom: target.getAttribute('data-denom') || 'urub'
+      });
     } else if (action === 'open-qr-scan') {
       openQrScanModal(false);
     } else if (action === 'qr-set-recipient-mode') {
@@ -7191,6 +8660,7 @@
       closeModal();
     } else if (action === 'member-transactions') {
       state.txFilters.memberId = target.getAttribute('data-member-id');
+      state.txFilters.denom = 'all';
       state.txFilters.categoryId = 'all';
       state.txFilters.type = 'all';
       navigateTo('transactions');
@@ -7210,7 +8680,7 @@
       state.selectedPiggyId = target.getAttribute('data-piggy-id');
       navigateTo('piggy');
     } else if (action === 'reset-tx-filters') {
-      state.txFilters = { memberId: 'all', categoryId: 'all', type: 'all', search: '' };
+      state.txFilters = { memberId: 'all', denom: 'all', categoryId: 'all', type: 'all', search: '' };
       render();
     } else if (action === 'edit-tx-category') {
       state.editingCategoryTxId = target.getAttribute('data-tx-id');
@@ -7407,17 +8877,50 @@
     if (changeKind === 'tx-filter-member') {
       state.txFilters.memberId = el.value;
       render();
+    } else if (changeKind === 'tx-filter-denom') {
+      state.txFilters.denom = el.value;
+      render();
     } else if (changeKind === 'tx-filter-category') {
       state.txFilters.categoryId = el.value;
       render();
     } else if (changeKind === 'tx-filter-type') {
       state.txFilters.type = el.value;
       render();
+    } else if (changeKind === 'transfer-modal-sync') {
+      const form = el.closest('form');
+      if (form) {
+        const denom = form.elements.denom ? form.elements.denom.value : 'urub';
+        const dm = getDenomMeta(denom);
+        const toMember = form.elements.toId ? getMember(form.elements.toId.value) : null;
+        const ibanInp = document.getElementById('transfer-to-iban');
+        if (ibanInp && toMember) {
+          ibanInp.value = formatIbanGroups(deriveFamilyIban(toMember.address, dm.code));
+        }
+        const lbl = document.getElementById('transfer-amount-label');
+        if (lbl) lbl.textContent = 'Сумма перевода (' + dm.code + ' ' + dm.symbol + ')';
+        const amtField = document.getElementById('transfer-amount-field');
+        if (amtField) {
+          amtField.step = dm.decimals === 0 ? '1' : '0.01';
+          amtField.min = dm.decimals === 0 ? '1' : '0.01';
+          if (dm.decimals === 0) {
+            amtField.value = String(Math.max(1, Math.round(Number(amtField.value) || 25)));
+          }
+        }
+        const fromSel = form.elements.fromId;
+        if (fromSel) {
+          Array.prototype.forEach.call(fromSel.options, function (opt) {
+            const m = getMember(opt.value);
+            opt.textContent =
+              m.name + ' — доступно ' + formatDenomRaw(getMemberRawBalance(m, denom), denom, false);
+          });
+        }
+      }
     } else if (changeKind === 'save-tx-category') {
       const txId = el.getAttribute('data-tx-id');
       const tx = state.transactions.find(function (t) { return t.id === txId; });
       if (tx && CATEGORIES[el.value]) {
         tx.categoryId = el.value;
+        tx.signedById = getActiveMember().id;
         state.editingCategoryTxId = null;
         render();
         showToast('Категория обновлена: ' + CATEGORIES[el.value].name);
@@ -8024,10 +9527,64 @@
       const tx = state.transactions.find(function (t) { return t.id === txId; });
       if (tx) {
         tx.comment = (form.elements.comment.value || '').trim();
+        tx.signedById = tx.comment ? getActiveMember().id : null;
         state.editingCommentTxId = null;
         render();
-        showToast(tx.comment ? 'Комментарий к операции сохранён' : 'Комментарий удалён');
+        showToast(tx.comment ? 'Подпись к операции сохранена' : 'Подпись удалена');
       }
+    } else if (kind === 'modal-account-mint') {
+      if (!isAdminMode()) return;
+      const targetMember = form.elements.targetMemberId
+        ? getMember(form.elements.targetMemberId.value)
+        : getActiveMember();
+      const denom = form.elements.denom && DENOM_META[form.elements.denom.value]
+        ? form.elements.denom.value
+        : 'urub';
+      const dm = getDenomMeta(denom);
+      const rawNum = Number(form.elements.amount.value) || 0;
+      const comment = String(form.elements.comment.value || '').trim();
+      const amountRaw = dm.decimals === 0 ? Math.round(rawNum) : Math.round(roundCents(rawNum) * 100);
+      if (amountRaw <= 0) {
+        showToast('Введите сумму эмиссии больше нуля');
+        return;
+      }
+      adjustMemberRawBalance(targetMember, denom, amountRaw);
+      if (denom === 'urub') {
+        state.treasuryReserves.totalMintedRub = roundCents(
+          state.treasuryReserves.totalMintedRub + amountRaw / 100
+        );
+      }
+      const txHash = makeTxHash();
+      const effIso = new Date(getEffectiveNowMs()).toISOString();
+      const label = formatDenomRaw(amountRaw, denom, true);
+      state.transactions.unshift({
+        id: 'tx-' + Date.now(),
+        txHash: txHash,
+        blockHeight: state.blockHeight,
+        dateIso: effIso,
+        memberId: targetMember.id,
+        type: 'mint',
+        denom: denom,
+        amountRaw: amountRaw,
+        amount: denom === 'urub' ? roundCents(amountRaw / 100) : 0,
+        title: 'Эмиссия Центробанка (' + dm.code + ') → ' + targetMember.name,
+        categoryId: 'mint',
+        comment: comment,
+        signedById: getActiveMember().id
+      });
+      state.treasuryLog.unshift({
+        id: 'cb-' + Date.now(),
+        txHash: txHash,
+        blockHeight: state.blockHeight,
+        dateLabel: 'Только что',
+        kind: 'mint',
+        title: (comment || 'MsgMint') + ' → ' + targetMember.name + ' (' + dm.code + ')',
+        amountLabel: label
+      });
+      state.blockHeight += 1;
+      closeModal();
+      render();
+      showToast('Выпущено ' + label + ' на счёт ' + targetMember.name);
     } else if (kind === 'modal-create-task') {
       if (!isAdultMode()) return;
       const errEl = document.getElementById('create-task-modal-error');
@@ -8177,6 +9734,10 @@
         dateIso: effIso,
         memberId: kid.id,
         type: 'bonus',
+        denom: 'urub',
+        amountRaw: Math.round(roundCents(rub) * 100),
+        bonusSpentRaw: bonuses,
+        destination: state.convertDestination,
         amount: rub,
         title:
           'Конвертация ' +
@@ -8184,7 +9745,8 @@
           ' ★ в рубли' +
           (state.convertDestination === 'piggy' ? ' (в копилку)' : ''),
         categoryId: 'bonus',
-        comment: 'Обмен бонусов по курсу 1 ★ = ' + BONUS_RATE_RUB + ' ₽'
+        comment: 'Обмен бонусов по курсу 1 ★ = ' + BONUS_RATE_RUB + ' ₽',
+        signedById: getActiveMember().id
       });
 
       state.bonusLog.unshift({
@@ -8206,18 +9768,26 @@
     } else if (kind === 'modal-transfer') {
       const from = getMember(form.elements.fromId.value);
       const to = getMember(form.elements.toId.value);
-      const amount = roundCents(Number(form.elements.amount.value) || 0);
+      const denom =
+        form.elements.denom && DENOM_META[form.elements.denom.value]
+          ? form.elements.denom.value
+          : 'urub';
+      const dm = getDenomMeta(denom);
+      const rawInput = Number(form.elements.amount.value) || 0;
+      const amountRaw =
+        dm.decimals === 0 ? Math.round(rawInput) : Math.round(roundCents(rawInput) * 100);
       const comment = (form.elements.comment.value || '').trim();
       if (from.id === to.id) {
         showToast('Выберите разных отправителя и получателя');
         return;
       }
-      if (amount <= 0 || from.balance < amount) {
-        showToast('Недостаточно средств на счёте отправителя');
+      if (amountRaw <= 0 || getMemberRawBalance(from, denom) < amountRaw) {
+        showToast('Недостаточно средств (' + dm.code + ') на счёте отправителя');
         return;
       }
-      from.balance = roundCents(from.balance - amount);
-      to.balance = roundCents(to.balance + amount);
+      adjustMemberRawBalance(from, denom, -amountRaw);
+      adjustMemberRawBalance(to, denom, +amountRaw);
+      const formattedAmt = formatDenomRaw(amountRaw, denom, false);
       state.transactions.unshift({
         id: 'tx-' + Date.now(),
         txHash: makeTxHash(),
@@ -8226,14 +9796,17 @@
         memberId: from.id,
         toMemberId: to.id,
         type: 'transfer',
-        amount: amount,
+        denom: denom,
+        amountRaw: amountRaw,
+        amount: denom === 'urub' ? roundCents(amountRaw / 100) : 0,
         title: 'Перевод для ' + to.name + ' (от ' + from.name + ')',
         categoryId: 'transfer',
-        comment: comment
+        comment: comment,
+        signedById: comment ? getActiveMember().id : null
       });
       closeModal();
       render();
-      showToast('Перевод ' + formatRub(amount, false) + ' для ' + to.name + ' выполнен');
+      showToast('Перевод ' + formattedAmt + ' для ' + to.name + ' выполнен');
     } else if (kind === 'modal-bonus') {
       const kid = getMember(form.elements.childId.value);
       const bonuses = Math.max(1, Math.round(Number(form.elements.bonuses.value) || 0));
@@ -8284,17 +9857,23 @@
       showToast('Копилка «' + piggy.title + '» пополнена на ' + formatRub(amount, false));
     } else if (kind === 'modal-expense') {
       const txType = form.elements.txType && form.elements.txType.value === 'income' ? 'income' : 'expense';
+      const denom =
+        form.elements.denom && DENOM_META[form.elements.denom.value] && form.elements.denom.value !== 'ubonus'
+          ? form.elements.denom.value
+          : 'urub';
+      const dm = getDenomMeta(denom);
       const title = (form.elements.title.value || '').trim();
       const categoryId = form.elements.categoryId.value;
       const amount = roundCents(Number(form.elements.amount.value) || 0);
+      const amountRaw = Math.round(amount * 100);
       const comment = (form.elements.comment.value || '').trim();
       const active = getActiveMember();
-      if (!title || amount <= 0) return;
-      if (txType === 'expense' && active.balance < amount) {
-        showToast('Недостаточно средств на счёте ' + active.name);
+      if (!title || amountRaw <= 0) return;
+      if (txType === 'expense' && getMemberRawBalance(active, denom) < amountRaw) {
+        showToast('Недостаточно средств (' + dm.code + ') на счёте ' + active.name);
         return;
       }
-      if (txType === 'expense' && active.role === 'child' && active.dailyLimitRub) {
+      if (txType === 'expense' && denom === 'urub' && active.role === 'child' && active.dailyLimitRub) {
         const spentToday = getChildTodaySpent(active.id);
         if (spentToday + amount > active.dailyLimitRub) {
           showToast(
@@ -8307,9 +9886,7 @@
           return;
         }
       }
-      active.balance = roundCents(
-        txType === 'income' ? active.balance + amount : active.balance - amount
-      );
+      adjustMemberRawBalance(active, denom, txType === 'income' ? +amountRaw : -amountRaw);
       state.transactions.unshift({
         id: 'tx-' + Date.now(),
         txHash: makeTxHash(),
@@ -8317,14 +9894,17 @@
         dateIso: new Date(getEffectiveNowMs()).toISOString(),
         memberId: active.id,
         type: txType,
-        amount: amount,
+        denom: denom,
+        amountRaw: amountRaw,
+        amount: denom === 'urub' ? amount : 0,
         title: title,
         categoryId: txType === 'income' ? 'income' : categoryId,
-        comment: comment
+        comment: comment,
+        signedById: comment ? active.id : null
       });
       closeModal();
       render();
-      showToast('Операция «' + title + '» отражена в балансе, ленте и отчётах');
+      showToast('Операция «' + title + '» (' + formatDenomRaw(amountRaw, denom, false) + ') отражена в выписке и ленте');
     } else if (kind === 'qr-scan-paste-form') {
       const raw = String(form.elements.payUrl.value || '').trim();
       state.qrScan.pasteValue = raw;
@@ -8456,9 +10036,25 @@
       return;
     }
 
-    const h = (window.location.hash || '').replace(/^#/, '');
+    const h = (window.location.hash || '').replace(/^#\/?/, '');
     if (h === 'auth') {
       state.isAuthenticated = false;
+      render();
+      return;
+    }
+    const accountMatch = h.match(/^account(?:\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?)?$/i);
+    if (accountMatch) {
+      state.auth.serverInitialized = true;
+      state.isAuthenticated = true;
+      const reqMemberId = accountMatch[1] || state.activeMemberId;
+      const reqDenom = accountMatch[2] ? getDenomMeta(accountMatch[2]).denom : 'urub';
+      state.accountView = {
+        memberId: getMember(reqMemberId).id,
+        denom: reqDenom,
+        backScreen:
+          state.activeScreen && state.activeScreen !== 'account' ? state.activeScreen : 'dashboard'
+      };
+      state.activeScreen = 'account';
       render();
       return;
     }
