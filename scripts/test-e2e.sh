@@ -7,6 +7,7 @@ cd "$ROOT"
 
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-family-bank-e2e-$$}"
 export CHAIN_ID="${CHAIN_ID:-family-bank-e2e-1}"
+export ADDRESS_PREFIX="${ADDRESS_PREFIX:-fbank}"
 export API_PORT="${API_PORT:-18080}"
 export RPC_PORT="${RPC_PORT:-16657}"
 export REST_PORT="${REST_PORT:-11317}"
@@ -44,30 +45,36 @@ api_call() {
   curl "${args[@]}"
 }
 
-echo "[1/9] Starting full Docker Compose stack (firmachain + family-api)..."
-docker compose up -d --build --wait
+echo "[1/9] Starting full Docker Compose stack (firmachain + family-api, ADDRESS_PREFIX=${ADDRESS_PREFIX})..."
+if [ "${SKIP_BUILD:-0}" = "1" ]; then
+  docker compose up -d --no-build --wait
+else
+  docker compose up -d --build --wait
+fi
+
+EXPECTED_ADDR_LEN=$(( ${#ADDRESS_PREFIX} + 39 ))
 
 echo "[2/9] Verifying health and registering admin ('Центробанк'), parent and child..."
 health_json="$(curl -sf "${API_URL}/api/v1/health")"
 echo "Health: $health_json"
-jq -e '.status == "ok" and (.contract_addr | startswith("firma1"))' <<<"$health_json" >/dev/null
+jq -e --arg p "$ADDRESS_PREFIX" '.status == "ok" and .address_prefix == $p and (.contract_addr | startswith($p + "1"))' <<<"$health_json" >/dev/null
 
 setup_json="$(api_call POST /api/v1/auth/setup "" '{"bank_name":"Семейный банк E2E","display_name":"Алексей","login":"admin","password":"password123","initial_mint_urub":5000000}')"
 admin_tok="$(jq -er '.token' <<<"$setup_json")"
 admin_addr="$(jq -er '.user.wallet_addr' <<<"$setup_json")"
-[[ "$admin_addr" == firma1* ]] || { echo "Invalid admin addr: $admin_addr" >&2; exit 1; }
+[[ "$admin_addr" == "${ADDRESS_PREFIX}1"* && "${#admin_addr}" -eq "$EXPECTED_ADDR_LEN" ]] || { echo "Invalid admin addr: $admin_addr (expected ${ADDRESS_PREFIX}1..., len=${EXPECTED_ADDR_LEN})" >&2; exit 1; }
 
 parent_json="$(api_call POST /api/v1/family/members "$admin_tok" '{"display_name":"Мария","relation":"Мама","role":"parent","login":"maria","password":"password123"}')"
 parent_id="$(jq -er '.member.id' <<<"$parent_json")"
 parent_addr="$(jq -er '.member.wallet_addr' <<<"$parent_json")"
-[[ "$parent_addr" == firma1* ]] || { echo "Invalid parent addr: $parent_addr" >&2; exit 1; }
+[[ "$parent_addr" == "${ADDRESS_PREFIX}1"* && "${#parent_addr}" -eq "$EXPECTED_ADDR_LEN" ]] || { echo "Invalid parent addr: $parent_addr" >&2; exit 1; }
 
 inv_json="$(api_call POST /api/v1/family/invites "$admin_tok" '{"role":"child"}')"
 inv_code="$(jq -er '.invite.code' <<<"$inv_json")"
 child_reg="$(api_call POST /api/v1/auth/invite-register "" "{\"code\":\"${inv_code}\",\"display_name\":\"Дима\",\"relation\":\"Сын\",\"pin\":\"2468\"}")"
 child_id="$(jq -er '.user.id' <<<"$child_reg")"
 child_addr="$(jq -er '.user.wallet_addr' <<<"$child_reg")"
-[[ "$child_addr" == firma1* ]] || { echo "Invalid child addr: $child_addr" >&2; exit 1; }
+[[ "$child_addr" == "${ADDRESS_PREFIX}1"* && "${#child_addr}" -eq "$EXPECTED_ADDR_LEN" ]] || { echo "Invalid child addr: $child_addr" >&2; exit 1; }
 
 kid_login="$(api_call POST /api/v1/auth/kid-login "" "{\"user_id\":\"${child_id}\",\"pin\":\"2468\"}")"
 child_tok="$(jq -er '.token' <<<"$kid_login")"

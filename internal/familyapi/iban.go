@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
 const (
@@ -124,15 +122,20 @@ func ibanMod97(s string) (int, error) {
 }
 
 // DeriveIBAN deterministically computes the 24-char electronic Family Bank IBAN
-// (ISO 13616-1 / ISO 7064 MOD 97-10) for a (walletAddr, denom) pair.
+// (ISO 13616-1 / ISO 7064 MOD 97-10) for a (walletAddr, denom) pair using the active AddressPrefix.
 func DeriveIBAN(walletAddr, denom string) (string, error) {
-	InitBech32Config()
+	return DeriveIBANForPrefix(walletAddr, denom, ActiveAddressPrefix())
+}
+
+// DeriveIBANForPrefix deterministically computes the 24-char electronic Family Bank IBAN
+// for a (walletAddr, denom) pair validated against the given Bech32 address prefix.
+func DeriveIBANForPrefix(walletAddr, denom, prefix string) (string, error) {
 	normAddr := strings.ToLower(strings.TrimSpace(walletAddr))
 	if normAddr == "" {
 		return "", errors.New("wallet address is required")
 	}
-	if _, err := sdk.AccAddressFromBech32(normAddr); err != nil {
-		return "", fmt.Errorf("invalid bech32 wallet address %q: %w", walletAddr, err)
+	if !ValidateBech32AddressForPrefix(normAddr, prefix) {
+		return "", fmt.Errorf("invalid bech32 wallet address %q for prefix %q", walletAddr, prefix)
 	}
 	normDenom := strings.ToLower(strings.TrimSpace(denom))
 	if normDenom == "" {

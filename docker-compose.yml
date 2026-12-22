@@ -25,6 +25,7 @@ services:
     environment:
       CHAIN_ID: ${CHAIN_ID:-family-bank-1}
       MONIKER: ${MONIKER:-family-bank-node}
+      ADDRESS_PREFIX: ${ADDRESS_PREFIX:-fbank}
       MIN_GAS_PRICES: ${MIN_GAS_PRICES:-0ufct}
       CREATE_EMPTY_BLOCKS: ${CREATE_EMPTY_BLOCKS:-false}
       CREATE_EMPTY_BLOCKS_INTERVAL: ${CREATE_EMPTY_BLOCKS_INTERVAL:-0s}
@@ -73,6 +74,7 @@ services:
       WEB_DIR: "/srv/web"
       WASM_PATH: "/usr/local/share/family-bank/family_core.wasm"
       CHAIN_ID: ${CHAIN_ID:-family-bank-1}
+      ADDRESS_PREFIX: ${ADDRESS_PREFIX:-fbank}
       CHAIN_RPC_URL: "http://firmachain:26657"
       CHAIN_REST_URL: "http://firmachain:1317"
       BOOTSTRAP_KEY_FILE: "/var/lib/firmachain/bootstrap-treasury.json"

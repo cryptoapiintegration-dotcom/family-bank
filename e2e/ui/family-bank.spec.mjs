@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 const BASE_URL = (process.env.BASE_URL || 'http://127.0.0.1:18080').replace(/\/+$/, '');
+const ADDRESS_PREFIX = process.env.ADDRESS_PREFIX || 'fbank';
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR || 'out-ui-screenshots';
 
 async function captureStep(page, filename, externalRequests) {
@@ -54,7 +55,7 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
 
     await page.getByTestId('auth-setup-submit').click();
     await expect(page.getByTestId('session-user-name')).toHaveText('Алексей');
-    await expect(page.getByTestId('session-wallet-addr')).toContainText('firma1');
+    await expect(page.getByTestId('session-wallet-addr')).toContainText(`${ADDRESS_PREFIX}1`);
 
     // Issue invite for a new adult member (Maria)
     await page.getByTestId('nav-family').click();
@@ -93,7 +94,7 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
 
     await mariaPage.getByTestId('auth-invite-submit').click();
     await expect(mariaPage.getByTestId('session-user-name')).toHaveText('Мария');
-    await expect(mariaPage.getByTestId('session-wallet-addr')).toContainText('firma1');
+    await expect(mariaPage.getByTestId('session-wallet-addr')).toContainText(`${ADDRESS_PREFIX}1`);
     await mariaCtx.close();
 
     // Add child profile (Dima, PIN 2468) from admin UI

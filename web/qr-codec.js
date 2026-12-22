@@ -123,23 +123,51 @@
     return out;
   }
 
-  function isValidFirmaBech32(addr) {
+  const DEFAULT_ADDRESS_PREFIX = 'fbank';
+  const ADDRESS_PREFIX_RE = /^[a-z][a-z0-9]{1,15}$/;
+  let activeAddressPrefix = DEFAULT_ADDRESS_PREFIX;
+
+  function getAddressPrefix() {
+    return activeAddressPrefix;
+  }
+
+  function setAddressPrefix(prefix) {
+    const p = String(prefix || '');
+    if (ADDRESS_PREFIX_RE.test(p)) {
+      activeAddressPrefix = p;
+      return true;
+    }
+    return false;
+  }
+
+  function resolvePrefix(prefixOpt) {
+    const p = String(prefixOpt || '');
+    return ADDRESS_PREFIX_RE.test(p) ? p : activeAddressPrefix;
+  }
+
+  function isValidBech32Address(addr, prefixOpt) {
+    const hrp = resolvePrefix(prefixOpt);
     const s = String(addr || '');
-    if (s.length !== 44 || s !== s.toLowerCase() || s.indexOf('firma1') !== 0) return false;
+    if (s.length !== hrp.length + 39 || s !== s.toLowerCase() || s.indexOf(hrp + '1') !== 0) return false;
     const data = [];
-    for (let i = 6; i < s.length; i += 1) {
+    for (let i = hrp.length + 1; i < s.length; i += 1) {
       const idx = BECH32_CHARSET.indexOf(s.charAt(i));
       if (idx === -1) return false;
       data.push(idx);
     }
-    if (bech32Polymod(bech32HrpExpand('firma').concat(data)) !== 1) return false;
+    if (bech32Polymod(bech32HrpExpand(hrp).concat(data)) !== 1) return false;
     const raw = convertBits(data.slice(0, -6), 5, 8, false);
     return Boolean(raw && raw.length === 20);
   }
 
-  function makeBech32Address(seedStr) {
+  function isValidFirmaBech32(addr, prefixOpt) {
+    return isValidBech32Address(addr, prefixOpt);
+  }
+
+  function makeBech32Address(seedStr, prefixOpt) {
+    const hrp = resolvePrefix(prefixOpt);
     const digest = sha256Bytes('family-bank-addr:' + String(seedStr || 'family'));
-    return bech32Encode('firma', digest.slice(0, 20));
+    return bech32Encode(hrp, digest.slice(0, 20));
   }
 
   function normalizeCurrency(raw) {
@@ -293,16 +321,17 @@
     return pairs.join('&');
   }
 
-  function buildPaymentUrls(recipientVal, currencyCode, amountStr, memoStr) {
+  function buildPaymentUrls(recipientVal, currencyCode, amountStr, memoStr, prefixOpt) {
+    const hrp = resolvePrefix(prefixOpt);
     const cur = normalizeCurrency(currencyCode);
     if (!cur || cur.error) return { ok: false, error: cur ? cur.message : 'Выберите валюту.' };
     const amtCheck = validateAmountForCurrency(amountStr, cur);
     if (!amtCheck.ok) return { ok: false, error: amtCheck.error };
     const memoCheck = validateMemoText(memoStr);
     if (!memoCheck.ok) return { ok: false, error: memoCheck.error };
-    const cleanTo = recipientVal.toLowerCase().indexOf('firma1') === 0
-      ? recipientVal.trim()
-      : recipientVal.replace(/[\s-]+/g, '').toUpperCase();
+    const cleanTo = String(recipientVal || '').toLowerCase().indexOf(hrp + '1') === 0
+      ? String(recipientVal || '').trim()
+      : String(recipientVal || '').replace(/[\s-]+/g, '').toUpperCase();
     const query = buildPaymentQuery(cleanTo, cur.code, amtCheck.amountStr, memoCheck.memo);
     return {
       ok: true,
@@ -315,7 +344,8 @@
     };
   }
 
-  function parsePaymentUrl(rawInput) {
+  function parsePaymentUrl(rawInput, prefixOpt) {
+    const hrp = resolvePrefix(prefixOpt);
     const s = String(rawInput || '').trim();
     if (!s) return { ok: false, code: 'empty_url', error: 'Платёжная ссылка пуста.' };
 
@@ -404,12 +434,12 @@
     let recipientKind = '';
     let normalizedTo = '';
     let ibanMeta = null;
-    if (rawTo.toLowerCase().indexOf('firma1') === 0) {
-      if (!isValidFirmaBech32(rawTo)) {
+    if (rawTo.toLowerCase().indexOf(hrp + '1') === 0) {
+      if (!isValidBech32Address(rawTo, hrp)) {
         return {
           ok: false,
           code: 'invalid_recipient',
-          error: 'Некорректный адрес кошелька FirmaChain firma1... (ошибка контрольной суммы Bech32 или длины 44 символа).'
+          error: 'Некорректный адрес кошелька ' + hrp + '1... (ошибка контрольной суммы Bech32 или длины ' + (hrp.length + 39) + ' символов).'
         };
       }
       recipientKind = 'address';
@@ -420,7 +450,7 @@
         return {
           ok: false,
           code: 'invalid_recipient',
-          error: 'Некорректный семейный IBAN (проверьте формат FBkk FMBK CCCC ... и контрольные цифры mod-97).'
+          error: 'Некорректный получатель: ожидается Bech32-адрес ' + hrp + '1... или валидный семейный IBAN (FBkk FMBK CCCC ...).'
         };
       }
       recipientKind = 'iban';
@@ -1496,8 +1526,13 @@
   global.FamilyBankQR = {
     CURRENCIES,
     PENDING_PAY_STORAGE_KEY,
+    DEFAULT_ADDRESS_PREFIX,
+    getAddressPrefix,
+    setAddressPrefix,
     sha256Bytes,
+    isValidBech32Address,
     isValidFirmaBech32,
+    makeBech32Address,
     normalizeCurrency,
     currencyFromIbanTag,
     deriveFamilyIban,

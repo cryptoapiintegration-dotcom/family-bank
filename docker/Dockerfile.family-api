@@ -66,6 +66,7 @@ ENV LISTEN_ADDR=:8080 \
     WEB_DIR=/srv/web \
     WASM_PATH=/usr/local/share/family-bank/family_core.wasm \
     CHAIN_ID=family-bank-1 \
+    ADDRESS_PREFIX=fbank \
     CHAIN_RPC_URL=http://firmachain:26657 \
     CHAIN_REST_URL=http://firmachain:1317 \
     BOOTSTRAP_KEY_FILE=/var/lib/firmachain/bootstrap-treasury.json \

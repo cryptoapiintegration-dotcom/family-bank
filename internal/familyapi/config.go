@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	appparams "github.com/firmachain/firmachain/app/params"
 )
 
 const (
@@ -34,6 +36,7 @@ type Config struct {
 	WebDir             string
 	WasmPath           string
 	ChainID            string
+	AddressPrefix      string
 	ChainRPCURL        string
 	ChainRESTURL       string
 	BootstrapKeyFile   string
@@ -51,7 +54,11 @@ type Config struct {
 	IndexerInterval    time.Duration
 }
 
-func LoadConfigFromEnv() Config {
+func LoadConfigFromEnv() (Config, error) {
+	addressPrefix, err := appparams.ResolveAddressPrefixFromEnv(appparams.DefaultFamilyBankAddressPrefix)
+	if err != nil {
+		return Config{}, err
+	}
 	dataDir := envOr("DATA_DIR", "/var/lib/family-api")
 	dbPath := envOr("DB_PATH", filepath.Join(dataDir, "family-api.db"))
 	sessionHours := envInt("SESSION_TTL_HOURS", 168)
@@ -70,6 +77,7 @@ func LoadConfigFromEnv() Config {
 		WebDir:             envOr("WEB_DIR", "/srv/web"),
 		WasmPath:           envOr("WASM_PATH", "/usr/local/share/family-bank/family_core.wasm"),
 		ChainID:            envOr("CHAIN_ID", "family-bank-1"),
+		AddressPrefix:      addressPrefix,
 		ChainRPCURL:        strings.TrimRight(envOr("CHAIN_RPC_URL", "http://firmachain:26657"), "/"),
 		ChainRESTURL:       strings.TrimRight(envOr("CHAIN_REST_URL", "http://firmachain:1317"), "/"),
 		BootstrapKeyFile:   envOr("BOOTSTRAP_KEY_FILE", "/var/lib/firmachain/bootstrap-treasury.json"),
@@ -85,7 +93,7 @@ func LoadConfigFromEnv() Config {
 		GoogleTokenURL:     envOr("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"),
 		GoogleUserInfoURL:  envOr("GOOGLE_USERINFO_URL", "https://openidconnect.googleapis.com/v1/userinfo"),
 		IndexerInterval:    time.Duration(idxMs) * time.Millisecond,
-	}
+	}, nil
 }
 
 func (c Config) GoogleEnabled() bool {

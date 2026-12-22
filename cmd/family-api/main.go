@@ -13,8 +13,13 @@ import (
 )
 
 func main() {
-	cfg := familyapi.LoadConfigFromEnv()
-	familyapi.InitBech32Config()
+	cfg, err := familyapi.LoadConfigFromEnv()
+	if err != nil {
+		log.Fatalf("invalid configuration: %v", err)
+	}
+	if err := familyapi.InitBech32ConfigWithPrefix(cfg.AddressPrefix); err != nil {
+		log.Fatalf("bech32 config init failed: %v", err)
+	}
 
 	masterKey, err := familyapi.LoadOrGenerateMasterKey(cfg.WalletMasterKey, cfg.DataDir)
 	if err != nil {
