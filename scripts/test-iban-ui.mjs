@@ -417,6 +417,78 @@ async function main() {
     );
     assert(foundInLedger, 'IBAN transfer not visible in transactions feed');
 
+    // 5b. Verify transfer by 0x (EIP-55): bad EIP-55 rejected, valid 0x live-resolved via /api/v1/address/resolve and sent on-chain.
+    const recipientHex = recipient.wallet_addr_hex;
+    assert(/^0x[0-9a-fA-F]{40}$/.test(recipientHex), `Expected valid recipient.wallet_addr_hex, got "${recipientHex}"`);
+    const badHex = recipientHex.toLowerCase() === recipientHex
+      ? `0x${recipientHex.slice(2).toUpperCase()}`
+      : recipientHex.toLowerCase();
+
+    await cdp.evalJSON(`(() => {
+      document.querySelector('[data-testid="nav-dashboard"]').click();
+      return true;
+    })()`);
+    await waitUntil(() => cdp.evalJSON(`Boolean(document.querySelector('[data-testid="qa-transfer"]'))`), 5000, 'qa-transfer for 0x test');
+    await cdp.evalJSON(`document.querySelector('[data-testid="qa-transfer"]').click()`);
+    await waitUntil(() => cdp.evalJSON(`Boolean(document.querySelector('[data-testid="transfer-iban-input"]'))`), 5000, 'transfer modal for 0x test');
+
+    await cdp.evalJSON(`(() => {
+      const inp = document.querySelector('[data-testid="transfer-iban-input"]');
+      inp.value = ${JSON.stringify(badHex)};
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const badHexState = await waitUntil(
+      () => cdp.evalJSON(`(() => {
+        const err = document.querySelector('[data-testid="transfer-iban-error"]');
+        const btn = document.querySelector('[data-testid="transfer-submit-btn"]');
+        if (!err || err.hidden) return null;
+        return { errText: err.textContent.trim(), disabled: btn.disabled };
+      })()`),
+      5000,
+      'bad EIP-55 checksum error shown'
+    );
+    assert(badHexState.disabled === true, 'Submit button MUST be disabled on bad EIP-55 checksum');
+    assert(badHexState.errText.includes('EIP-55'), `Unexpected bad EIP-55 error text: "${badHexState.errText}"`);
+
+    const hexTransferComment = 'Перевод по 0x EIP-55 UI-тест';
+    await cdp.evalJSON(`(() => {
+      const inp = document.querySelector('[data-testid="transfer-iban-input"]');
+      inp.value = ${JSON.stringify(recipientHex)};
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      const amt = document.querySelector('[data-testid="transfer-amount-input"]');
+      amt.value = '10.00';
+      const comm = document.querySelector('#form-transfer input[name="comment"]');
+      if (comm) comm.value = ${JSON.stringify(hexTransferComment)};
+    })()`);
+    const resolvedHexState = await waitUntil(
+      () => cdp.evalJSON(`(() => {
+        const res = document.querySelector('[data-testid="transfer-iban-resolved"]');
+        const err = document.querySelector('[data-testid="transfer-iban-error"]');
+        const btn = document.querySelector('[data-testid="transfer-submit-btn"]');
+        if (!res || res.hidden || !err.hidden || btn.disabled) return null;
+        return { resolvedText: res.textContent.trim(), disabled: btn.disabled };
+      })()`),
+      8000,
+      'valid 0x EIP-55 resolved via /api/v1/address/resolve'
+    );
+    assert(
+      resolvedHexState.resolvedText.includes(recipient.display_name) && resolvedHexState.resolvedText.includes('↔'),
+      `Unexpected 0x resolved preview: "${resolvedHexState.resolvedText}"`
+    );
+    await cdp.evalJSON(`document.querySelector('[data-testid="transfer-submit-btn"]').click()`);
+    await waitUntil(() => cdp.evalJSON(`document.getElementById('modal-backdrop').hidden === true`), 15000, '0x transfer modal closed');
+
+    // Verify 0x transfer balance delta (+1000 urub)
+    const dashAfterHex = await cdp.evalJSON(`(async () => {
+      const r = await fetch('/api/v1/dashboard', { credentials: 'same-origin' });
+      return await r.json();
+    })()`);
+    const recipientAfterHex = dashAfterHex.members.find((m) => m.id === recipient.id);
+    assert(
+      recipientAfterHex.rub_balance_urub === recipientAfter.rub_balance_urub + 1000,
+      `0x transfer recipient balance mismatch: before=${recipientAfter.rub_balance_urub}, after=${recipientAfterHex.rub_balance_urub}`
+    );
+
     // 6. Verify mobile viewport (400x850) has zero horizontal overflow on #dashboard and #family.
     await setViewport(400, 850);
     await cdp.evalJSON(`(() => {

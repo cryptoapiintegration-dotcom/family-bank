@@ -229,6 +229,8 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
     await expect(page.getByTestId(`member-balance-${mariaOptionVal}`)).toHaveText('10 000.00 ₽');
     // Admin had 45 000.00 ₽ -> after 10 000.00 ₽ transfer has 35 000.00 ₽
     await expect(page.locator('#screen-container')).toContainText('35 000.00 ₽');
+    const mariaHexFull = await page.getByTestId(`member-card-hex-${mariaOptionVal}`).getAttribute('title');
+    expect(mariaHexFull).toMatch(/^0x[0-9a-fA-F]{40}$/);
     await captureStep(page, '08-user-to-user-transfer.png', externalRequests);
 
     // -------------------------------------------------------------------------
@@ -237,6 +239,13 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
     await page.getByTestId('nav-transactions').click();
     const txList = page.getByTestId('tx-list');
     await expect(txList).toBeVisible();
+
+    // Verify case-insensitive 0x substring search on #transactions
+    const hexSubQuery = mariaHexFull.slice(2, 12).toLowerCase();
+    await page.getByTestId('tx-search-input').fill(hexSubQuery);
+    await expect(txList).toContainText('Семейный бюджет Марии');
+    await page.getByTestId('tx-search-input').fill('');
+    await expect(txList.locator('[data-testid^="tx-row-"]').first()).toBeVisible();
 
     // Verify all operation kinds from scenarios 2-6 are present
     for (const opKind of ['currency_create', 'emission', 'burn', 'bonus_reward', 'rate_update', 'bonus_convert', 'transfer']) {

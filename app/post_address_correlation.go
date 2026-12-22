@@ -34,6 +34,9 @@ func (AddressCorrelationPostDecorator) PostHandle(
 	if !simulate && !ctx.IsCheckTx() && !ctx.IsReCheckTx() && success && tx != nil {
 		emitAddressCorrelationEvent(ctx, tx)
 	}
+	if next == nil {
+		return ctx, nil
+	}
 	return next(ctx, tx, simulate, success)
 }
 

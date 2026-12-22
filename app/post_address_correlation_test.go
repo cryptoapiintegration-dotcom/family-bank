@@ -11,18 +11,17 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/bech32"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
-	"google.golang.org/protobuf/proto"
 
 	appparams "github.com/firmachain/firmachain/app/params"
 	tokenmoduletypes "github.com/firmachain/firmachain/x/token/types"
 )
 
 type stubTx struct {
+	sdk.Tx
 	msgs []sdk.Msg
 }
 
-func (s stubTx) GetMsgs() []sdk.Msg                    { return s.msgs }
-func (s stubTx) GetMsgsV2() ([]proto.Message, error)   { return nil, nil }
+func (s stubTx) GetMsgs() []sdk.Msg { return s.msgs }
 
 func makeTestContext(checkTx, reCheckTx bool) sdk.Context {
 	ctx := sdk.NewContext(nil, cmtproto.Header{}, checkTx, log.NewNopLogger())
@@ -121,6 +120,27 @@ func TestAddressCorrelationPostDecorator_BankSendAndTokenMintBurn(t *testing.T) 
 		events := ctx.EventManager().Events()
 		if len(events) != 1 || events[0].Type != EventTypeAddressCorrelation {
 			t.Fatalf("expected 1 %s event, got %+v", EventTypeAddressCorrelation, events)
+		}
+	})
+
+	t.Run("nil next PostHandler does not panic", func(t *testing.T) {
+		ctx := makeTestContext(false, false)
+		tx := stubTx{
+			msgs: []sdk.Msg{
+				&banktypes.MsgSend{
+					FromAddress: addr1,
+					ToAddress:   addr2,
+					Amount:      sdk.NewCoins(sdk.NewCoin("urub", math.NewInt(10))),
+				},
+			},
+		}
+		ctx, err := dec.PostHandle(ctx, tx, false, true, nil)
+		if err != nil {
+			t.Fatalf("PostHandle(nil next): %v", err)
+		}
+		events := ctx.EventManager().Events()
+		if len(events) != 1 || events[0].Type != EventTypeAddressCorrelation {
+			t.Fatalf("expected 1 %s event with nil next, got %+v", EventTypeAddressCorrelation, events)
 		}
 	})
 

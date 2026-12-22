@@ -3469,7 +3469,8 @@
         } else if (action === 'open-qr-scan') {
           openQrScanModal(false);
         } else if (action === 'qr-set-recipient-mode') {
-          state.qrReceive.recipientMode = btn.dataset.mode === 'address' ? 'address' : 'iban';
+          const m = btn.dataset.mode;
+          state.qrReceive.recipientMode = (m === 'address' || m === 'hex') ? m : 'iban';
           openQrReceiveModal();
         } else if (action === 'qr-preset-amount') {
           state.qrReceive.amount = btn.dataset.val || '';

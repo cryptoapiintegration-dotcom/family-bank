@@ -237,6 +237,26 @@ async function main() {
     await cdp.shot('qr-02-receive-mobile.png');
     await cdp.setViewport(1440, 920);
 
+    // Verify switching qr-receive-modal to 0x (EIP-55) mode generates valid checksummed 0x URL
+    await cdp.evalJS(`document.querySelector('[data-testid="qr-mode-hex"]').click()`);
+    await sleep(250);
+    const qrHexState = await cdp.evalJS(`(() => ({
+      hasSvg: Boolean(document.querySelector('[data-testid="qr-receive-code"] svg')),
+      url: (document.querySelector('[data-testid="qr-receive-url"]')?.textContent || '').trim(),
+      reqText: (document.getElementById('qr-receive-requisite-line')?.textContent || '').trim(),
+    }))()`);
+    assert(qrHexState.hasSvg, 'QR SVG was not rendered in 0x (EIP-55) mode');
+    assert(
+      qrHexState.url.includes(`/pay?v=1&to=${initialReceiver.wallet_addr_hex}`),
+      `Expected exact EIP-55 0x URL in qr-mode-hex, got: ${qrHexState.url}`
+    );
+    assert(qrHexState.reqText.includes(initialReceiver.wallet_addr), 'Expected Bech32 correlation in qr-mode-hex requisite line');
+    console.log(`Session A 0x (EIP-55) QR mode verified: ${qrHexState.url}`);
+
+    // Switch back to IBAN mode for PNG download & upload test
+    await cdp.evalJS(`document.querySelector('[data-testid="qr-mode-iban"]').click()`);
+    await sleep(200);
+
     // Click download PNG & save generated QR PNG to disk for Session B upload test
     const pngDataUrl = await cdp.evalJS(`(() => {
       document.querySelector('[data-testid="qr-receive-download-png"]').click();
@@ -326,6 +346,31 @@ async function main() {
     assert(confirmFromDirect.memoVal === memoStr, `Expected memo ${memoStr}, got ${confirmFromDirect.memoVal}`);
     assert(!confirmFromDirect.submitDisabled, 'Expected qr-confirm-submit-btn enabled for valid recipient');
     console.log('Direct /pay?... -> login -> auto-open qr-confirm-modal (with 0x + Bech32) verified.');
+
+    // Close modal to also verify pasting a 0x (EIP-55) payment link into scanner opens qr-confirm-modal
+    await cdp.evalJS(`document.querySelector('[data-action="close-modal"]').click()`);
+    await cdp.waitUntilGone('[data-testid="qr-confirm-modal"]');
+
+    await cdp.evalJS(`document.querySelector('[data-testid="qa-qr-scan"]').click()`);
+    await cdp.waitForSelector('[data-testid="qr-scan-modal"]');
+    await cdp.evalJS(`(() => {
+      const inp = document.querySelector('[data-testid="qr-scan-paste-input"]');
+      inp.value = ${JSON.stringify(qrHexState.url)};
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('[data-testid="qr-scan-paste-submit"]').click();
+    })()`);
+    await cdp.waitForSelector('[data-testid="qr-confirm-modal"]');
+    const confirmFromHex = await cdp.evalJS(`(() => ({
+      recipientText: document.querySelector('[data-testid="qr-confirm-recipient"]')?.textContent || '',
+      hexText: document.querySelector('[data-testid="qr-confirm-hex"]')?.textContent?.trim() || '',
+      bech32Text: document.querySelector('[data-testid="qr-confirm-bech32"]')?.textContent?.trim() || '',
+      submitDisabled: Boolean(document.querySelector('[data-testid="qr-confirm-submit-btn"]')?.disabled),
+    }))()`);
+    assert(confirmFromHex.recipientText.includes('Мария'), `0x QR confirm recipient mismatch: ${confirmFromHex.recipientText}`);
+    assert(confirmFromHex.hexText === initialReceiver.wallet_addr_hex, `0x QR confirm hex mismatch: ${confirmFromHex.hexText}`);
+    assert(confirmFromHex.bech32Text === initialReceiver.wallet_addr, `0x QR confirm bech32 mismatch: ${confirmFromHex.bech32Text}`);
+    assert(!confirmFromHex.submitDisabled, 'Expected qr-confirm-submit-btn enabled for valid 0x EIP-55 link');
+    console.log('0x (EIP-55) payment URL -> qr-confirm-modal verified.');
 
     // Close modal to also test Session B photo-upload QR fallback without HTTPS/camera!
     await cdp.evalJS(`document.querySelector('[data-action="close-modal"]').click()`);
