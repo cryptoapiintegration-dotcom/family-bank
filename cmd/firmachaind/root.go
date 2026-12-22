@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -67,8 +68,11 @@ var tempDir = func() string {
 // NewRootCmd creates a new root command for firmachaind. It is called once in the
 // main function.
 func NewRootCmd() *cobra.Command {
-	// Set prefixes
-	appparams.SetSdkConfigAndSeal()
+	// Set and seal all 6 Bech32 prefixes from ADDRESS_PREFIX before instantiating app.
+	if _, err := appparams.SetSdkConfigAndSealFromEnv(appparams.AccountAddressPrefix); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to initialize Bech32 address prefix: %v\n", err)
+		os.Exit(1)
+	}
 
 	// we "pre"-instantiate the application for getting the injected/configured encoding configuration
 	initAppOptions := viper.New()

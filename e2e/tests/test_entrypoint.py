@@ -130,6 +130,88 @@ printf 'seeds = ""\\npersistent_peers = ""\\n' > "$1/config/config.toml"
             self.assertNotEqual(run().returncode, 0)
             self.assertEqual((home / 'validator-key.txt').read_text(), 'secret\n')
 
+    def test_address_prefix_validation_and_restart_protection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / 'node'
+            fake = root / 'firmachaind'
+            fake.write_text('''#!/bin/bash
+set -eu
+case "$*" in
+  'keys add '*) echo secret; exit 0 ;;
+  'keys show treasury -a '*) echo "${ADDRESS_PREFIX:-firma}1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6z8v5f"; exit 0 ;;
+  'keys export treasury '*) echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; exit 0 ;;
+  'genesis add-genesis-account '*)
+    # Record address into genesis.json when adding treasury account
+    addr="$3"
+    home_arg=""
+    prev=""
+    for tok in "$@"; do
+      if [ "$prev" = "--home" ]; then home_arg="$tok"; break; fi
+      prev="$tok"
+    done
+    if [[ "$addr" == *1* && -n "$home_arg" ]]; then
+      tmpf="$(mktemp)"
+      jq --arg a "$addr" '.app_state.auth.accounts += [{"address": $a}] | .app_state.bank.balances += [{"address": $a, "coins": []}]' "$home_arg/config/genesis.json" > "$tmpf"
+      mv "$tmpf" "$home_arg/config/genesis.json"
+    fi
+    exit 0 ;;
+esac
+exit 0
+''')
+            fake.chmod(0o755)
+            init = root / 'init-genesis.sh'
+            init.write_text('''#!/bin/bash
+set -eu
+mkdir -p "$1/config" "$1/data" "$1/keyring-test"
+echo '{"chain_id":"test","app_state":{"auth":{"accounts":[]},"bank":{"balances":[]},"slashing":{"params":{}}}}' > "$1/config/genesis.json"
+printf 'minimum-gas-prices = ""\\n[api]\\nenable = false\\n[grpc]\\n' > "$1/config/app.toml"
+printf 'seeds = ""\\npersistent_peers = ""\\n' > "$1/config/config.toml"
+''')
+            init.chmod(0o755)
+            entry = root / 'entry.sh'
+            entry.write_text((ROOT / 'docker/entrypoint.sh').read_text()
+                             .replace('/usr/local/bin/firmachaind', str(fake))
+                             .replace('/usr/local/bin/init-genesis.sh', str(init)))
+            base_env = {**os.environ, 'FIRMACHAIN_HOME': str(home), 'CHAIN_ID': 'test'}
+
+            def run(**extra):
+                env = {**base_env, **extra}
+                return subprocess.run(['bash', str(entry), 'start'], env=env, capture_output=True)
+
+            # 1. Invalid ADDRESS_PREFIX values are rejected immediately without fallback.
+            for bad in ('', '   ', 'HOME', '1home', 'a', 'a2345678901234567', 'my-bank', 'home '):
+                res = run(ADDRESS_PREFIX=bad)
+                self.assertNotEqual(res.returncode, 0, f'expected failure for ADDRESS_PREFIX={bad!r}')
+                self.assertIn(b'Invalid ADDRESS_PREFIX', res.stderr)
+
+            # 2. Valid initialization with ADDRESS_PREFIX=home writes .address_prefix and keeps .initialized format.
+            res = run(ADDRESS_PREFIX='home')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual((home / '.initialized').read_text(), 'test\n')
+            self.assertEqual((home / '.address_prefix').read_text(), 'home\n')
+
+            # 3. Restart with the same ADDRESS_PREFIX succeeds.
+            res_same = run(ADDRESS_PREFIX='home')
+            self.assertEqual(res_same.returncode, 0, res_same.stderr)
+
+            # 4. Restart with a different ADDRESS_PREFIX fails via .address_prefix marker.
+            res_diff = run(ADDRESS_PREFIX='fbank')
+            self.assertNotEqual(res_diff.returncode, 0)
+            self.assertIn(b'Initialized ADDRESS_PREFIX', res_diff.stderr)
+
+            # 5. Legacy volume without .address_prefix is still protected via genesis.json and bootstrap-treasury.json.
+            (home / '.address_prefix').unlink()
+            res_legacy = run(ADDRESS_PREFIX='fbank')
+            self.assertNotEqual(res_legacy.returncode, 0)
+            self.assertIn(b'does not match ADDRESS_PREFIX', res_legacy.stderr)
+
+            # 6. Even if genesis has no accounts, bootstrap-treasury.json mismatch is caught.
+            (home / 'config/genesis.json').write_text('{"chain_id":"test","app_state":{"auth":{"accounts":[]},"bank":{"balances":[]}}}')
+            res_treasury = run(ADDRESS_PREFIX='fbank')
+            self.assertNotEqual(res_treasury.returncode, 0)
+            self.assertIn(b'bootstrap-treasury.json', res_treasury.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

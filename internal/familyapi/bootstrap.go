@@ -16,8 +16,10 @@ import (
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/bech32"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 
+	appparams "github.com/firmachain/firmachain/app/params"
 	tokentypes "github.com/firmachain/firmachain/x/token/types"
 )
 
@@ -32,6 +34,99 @@ type BootstrapState struct {
 	ContractAddr string
 }
 
+func extractBech32HRP(addr string) (string, error) {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return "", errors.New("empty bech32 address")
+	}
+	hrp, _, err := bech32.DecodeAndConvert(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid bech32 address %q: %w", addr, err)
+	}
+	return hrp, nil
+}
+
+// VerifyPersistedAddressPrefix checks that expectedPrefix matches app_settings["address_prefix"],
+// persisted treasury_addr/contract_addr, all existing users.wallet_addr in SQLite, and
+// bootstrap-treasury.json (if present). This prevents accidentally changing ADDRESS_PREFIX
+// on an already initialized database or genesis volume.
+func VerifyPersistedAddressPrefix(ctx context.Context, expectedPrefix string, bootstrapKeyFile string, store *Store) error {
+	if err := appparams.ValidateAddressPrefix(expectedPrefix); err != nil {
+		return err
+	}
+
+	if saved, err := store.GetSetting(ctx, "address_prefix"); err != nil {
+		return fmt.Errorf("read app_settings.address_prefix: %w", err)
+	} else if saved != "" && saved != expectedPrefix {
+		return fmt.Errorf(
+			"ADDRESS_PREFIX mismatch: database was initialized with ADDRESS_PREFIX=%q (app_settings.address_prefix), refusing to start with ADDRESS_PREFIX=%q",
+			saved, expectedPrefix,
+		)
+	}
+
+	for _, key := range []string{"treasury_addr", "contract_addr"} {
+		val, err := store.GetSetting(ctx, key)
+		if err != nil {
+			return fmt.Errorf("read app_settings.%s: %w", key, err)
+		}
+		if val == "" {
+			continue
+		}
+		hrp, err := extractBech32HRP(val)
+		if err != nil {
+			return fmt.Errorf("invalid persisted %s in database: %w", key, err)
+		}
+		if hrp != expectedPrefix {
+			return fmt.Errorf(
+				"ADDRESS_PREFIX mismatch: persisted %s %q uses prefix %q, refusing to start with ADDRESS_PREFIX=%q",
+				key, val, hrp, expectedPrefix,
+			)
+		}
+	}
+
+	users, err := store.ListUsers(ctx)
+	if err != nil {
+		return fmt.Errorf("list users for address prefix check: %w", err)
+	}
+	for _, u := range users {
+		if strings.TrimSpace(u.WalletAddr) == "" {
+			continue
+		}
+		hrp, err := extractBech32HRP(u.WalletAddr)
+		if err != nil {
+			return fmt.Errorf("invalid persisted wallet_addr for user %q: %w", u.ID, err)
+		}
+		if hrp != expectedPrefix {
+			return fmt.Errorf(
+				"ADDRESS_PREFIX mismatch: existing user %q has wallet_addr %q (prefix %q), refusing to start with ADDRESS_PREFIX=%q",
+				u.ID, u.WalletAddr, hrp, expectedPrefix,
+			)
+		}
+	}
+
+	if strings.TrimSpace(bootstrapKeyFile) != "" {
+		if b, readErr := os.ReadFile(bootstrapKeyFile); readErr == nil {
+			var kf BootstrapKeyFile
+			if jErr := json.Unmarshal(b, &kf); jErr == nil && strings.TrimSpace(kf.Address) != "" {
+				hrp, err := extractBech32HRP(kf.Address)
+				if err != nil {
+					return fmt.Errorf("invalid address in %s: %w", bootstrapKeyFile, err)
+				}
+				if hrp != expectedPrefix {
+					return fmt.Errorf(
+						"ADDRESS_PREFIX mismatch: %s contains address %q (prefix %q), refusing to start with ADDRESS_PREFIX=%q",
+						bootstrapKeyFile, kf.Address, hrp, expectedPrefix,
+					)
+				}
+			}
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			return fmt.Errorf("read bootstrap key file %s: %w", bootstrapKeyFile, readErr)
+		}
+	}
+
+	return nil
+}
+
 func EnsureChainBootstrapped(
 	ctx context.Context,
 	cfg Config,
@@ -39,9 +134,21 @@ func EnsureChainBootstrapped(
 	chain ChainClient,
 	masterKey []byte,
 ) (*BootstrapState, error) {
-	InitBech32Config()
+	expectedPrefix := cfg.AddressPrefix
+	if expectedPrefix == "" {
+		expectedPrefix = ActiveAddressPrefix()
+	}
+	if err := appparams.ValidateAddressPrefix(expectedPrefix); err != nil {
+		return nil, err
+	}
+	if err := VerifyPersistedAddressPrefix(ctx, expectedPrefix, cfg.BootstrapKeyFile, store); err != nil {
+		return nil, err
+	}
+	if err := InitBech32ConfigWithPrefix(expectedPrefix); err != nil {
+		return nil, err
+	}
 
-	treasuryPriv, treasuryAddr, err := loadOrImportTreasuryKey(ctx, cfg, store, masterKey)
+	treasuryPriv, treasuryAddr, err := loadOrImportTreasuryKey(ctx, cfg, expectedPrefix, store, masterKey)
 	if err != nil {
 		return nil, fmt.Errorf("load treasury key: %w", err)
 	}
@@ -100,6 +207,14 @@ func EnsureChainBootstrapped(
 		if err != nil {
 			return nil, fmt.Errorf("extract contract address: %w", err)
 		}
+		if hrp, hErr := extractBech32HRP(contractAddr); hErr != nil {
+			return nil, fmt.Errorf("invalid instantiated contract address %q: %w", contractAddr, hErr)
+		} else if hrp != expectedPrefix {
+			return nil, fmt.Errorf(
+				"ADDRESS_PREFIX mismatch: chain instantiated contract %q (prefix %q), expected ADDRESS_PREFIX=%q",
+				contractAddr, hrp, expectedPrefix,
+			)
+		}
 
 		if err := store.SetSetting(ctx, "code_id", strconv.FormatUint(codeID, 10)); err != nil {
 			return nil, err
@@ -110,6 +225,10 @@ func EnsureChainBootstrapped(
 		log.Printf("bootstrap: instantiated family-core at %s (code_id=%d)", contractAddr, codeID)
 	}
 
+	if err := store.SetSetting(ctx, "address_prefix", expectedPrefix); err != nil {
+		return nil, fmt.Errorf("save address_prefix setting: %w", err)
+	}
+
 	return &BootstrapState{
 		TreasuryPriv: treasuryPriv,
 		TreasuryAddr: treasuryAddr,
@@ -117,7 +236,7 @@ func EnsureChainBootstrapped(
 	}, nil
 }
 
-func loadOrImportTreasuryKey(ctx context.Context, cfg Config, store *Store, masterKey []byte) (*secp256k1.PrivKey, string, error) {
+func loadOrImportTreasuryKey(ctx context.Context, cfg Config, expectedPrefix string, store *Store, masterKey []byte) (*secp256k1.PrivKey, string, error) {
 	encHex, err := store.GetSetting(ctx, "treasury_enc_key")
 	if err != nil {
 		return nil, "", err
@@ -134,12 +253,16 @@ func loadOrImportTreasuryKey(ctx context.Context, cfg Config, store *Store, mast
 			if decErr == nil && len(raw) == 32 {
 				priv := &secp256k1.PrivKey{Key: raw}
 				addr := sdk.AccAddress(priv.PubKey().Address()).String()
+				if savedAddr, sErr := store.GetSetting(ctx, "treasury_addr"); sErr == nil && savedAddr != "" && savedAddr != addr {
+					return nil, "", fmt.Errorf("treasury address mismatch: stored %q != derived %q (ADDRESS_PREFIX=%q)", savedAddr, addr, expectedPrefix)
+				}
 				return priv, addr, nil
 			}
 		}
 	}
 
 	privHex := cfg.BootstrapPrivHex
+	bootstrapFileAddr := ""
 	if privHex == "" && cfg.BootstrapKeyFile != "" {
 		deadline := time.Now().Add(30 * time.Second)
 		for {
@@ -148,6 +271,7 @@ func loadOrImportTreasuryKey(ctx context.Context, cfg Config, store *Store, mast
 				var kf BootstrapKeyFile
 				if jErr := json.Unmarshal(b, &kf); jErr == nil && kf.PrivKeyHex != "" {
 					privHex = kf.PrivKeyHex
+					bootstrapFileAddr = strings.TrimSpace(kf.Address)
 					break
 				}
 				trimmed := strings.TrimSpace(string(b))
@@ -173,6 +297,24 @@ func loadOrImportTreasuryKey(ctx context.Context, cfg Config, store *Store, mast
 	priv, addr, err := PrivKeyFromHex(privHex)
 	if err != nil {
 		return nil, "", err
+	}
+	if bootstrapFileAddr != "" {
+		hrp, hErr := extractBech32HRP(bootstrapFileAddr)
+		if hErr != nil {
+			return nil, "", fmt.Errorf("invalid address in %s: %w", cfg.BootstrapKeyFile, hErr)
+		}
+		if hrp != expectedPrefix {
+			return nil, "", fmt.Errorf(
+				"ADDRESS_PREFIX mismatch: %s has address %q (prefix %q), refusing to start with ADDRESS_PREFIX=%q",
+				cfg.BootstrapKeyFile, bootstrapFileAddr, hrp, expectedPrefix,
+			)
+		}
+		if bootstrapFileAddr != addr {
+			return nil, "", fmt.Errorf(
+				"bootstrap treasury key mismatch: %s address %q does not match derived address %q",
+				cfg.BootstrapKeyFile, bootstrapFileAddr, addr,
+			)
+		}
 	}
 	ct, nonce, err := EncryptKey(masterKey, priv.Key)
 	if err != nil {

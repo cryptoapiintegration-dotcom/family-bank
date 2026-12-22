@@ -168,7 +168,7 @@ func newTestServer(t *testing.T, cfgMut func(*Config)) (*Server, *Store, *mockCh
 	boot := &BootstrapState{
 		TreasuryPriv: treasuryPriv,
 		TreasuryAddr: treasuryAddr,
-		ContractAddr: "firma1contracttestaddress",
+		ContractAddr: "fbank1contracttestaddress",
 	}
 	srv := NewServer(cfg, store, chain, indexer, boot, masterKey)
 	return srv, store, chain
@@ -203,8 +203,8 @@ func TestCryptoEncryptDecryptAndWalletPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gen wallet: %v", err)
 	}
-	if !strings.HasPrefix(addr, "firma1") {
-		t.Fatalf("expected firma1 prefix, got %s", addr)
+	if !strings.HasPrefix(addr, "fbank1") {
+		t.Fatalf("expected fbank1 prefix, got %s", addr)
 	}
 	ct, nonce, err := EncryptKey(mk, priv.Key)
 	if err != nil {
@@ -229,7 +229,7 @@ func TestAuthSetupInvitesPinLockoutAndRoleGuards(t *testing.T) {
 	}
 	var st map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &st)
-	if st["initialized"] != false || st["google_enabled"] != false {
+	if st["initialized"] != false || st["google_enabled"] != false || st["address_prefix"] != "fbank" {
 		t.Fatalf("unexpected initial auth status: %v", st)
 	}
 
@@ -253,7 +253,7 @@ func TestAuthSetupInvitesPinLockoutAndRoleGuards(t *testing.T) {
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(recSetup.Body.Bytes(), &setupResp)
-	if setupResp.User.Role != "admin" || !strings.HasPrefix(setupResp.User.WalletAddr, "firma1") {
+	if setupResp.User.Role != "admin" || !strings.HasPrefix(setupResp.User.WalletAddr, "fbank1") {
 		t.Fatalf("unexpected admin user: %+v", setupResp.User)
 	}
 	adminTok := setupResp.Token
@@ -292,7 +292,7 @@ func TestAuthSetupInvitesPinLockoutAndRoleGuards(t *testing.T) {
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(recChildReg.Body.Bytes(), &childResp)
-	if childResp.User.Role != "child" || !strings.HasPrefix(childResp.User.WalletAddr, "firma1") {
+	if childResp.User.Role != "child" || !strings.HasPrefix(childResp.User.WalletAddr, "fbank1") {
 		t.Fatalf("unexpected child user: %+v", childResp.User)
 	}
 
@@ -378,7 +378,7 @@ func TestGoogleOAuthCallbackFlow(t *testing.T) {
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(recCb.Body.Bytes(), &cbResp)
-	if cbResp.User.Role != "admin" || !cbResp.User.HasGoogle || !strings.HasPrefix(cbResp.User.WalletAddr, "firma1") {
+	if cbResp.User.Role != "admin" || !cbResp.User.HasGoogle || !strings.HasPrefix(cbResp.User.WalletAddr, "fbank1") {
 		t.Fatalf("unexpected oauth user: %+v", cbResp.User)
 	}
 

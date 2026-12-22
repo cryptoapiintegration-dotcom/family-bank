@@ -22,17 +22,32 @@ import (
 	appparams "github.com/firmachain/firmachain/app/params"
 )
 
-var sdkConfigOnce sync.Once
+var (
+	sdkConfigMu sync.Mutex
+)
 
+// InitBech32ConfigWithPrefix validates prefix, configures all 6 Cosmos SDK Bech32 prefixes,
+// and seals sdk.GetConfig().
+func InitBech32ConfigWithPrefix(prefix string) error {
+	sdkConfigMu.Lock()
+	defer sdkConfigMu.Unlock()
+	return appparams.SetSdkConfigAndSealForPrefix(prefix)
+}
+
+// InitBech32Config resolves ADDRESS_PREFIX (defaulting to "fbank" when unset),
+// sets all 6 Cosmos SDK Bech32 prefixes and seals sdk.GetConfig().
 func InitBech32Config() {
-	sdkConfigOnce.Do(func() {
-		cfg := sdk.GetConfig()
-		if cfg.GetBech32AccountAddrPrefix() != appparams.Bech32PrefixAccAddr {
-			cfg.SetBech32PrefixForAccount(appparams.Bech32PrefixAccAddr, appparams.Bech32PrefixAccPub)
-			cfg.SetBech32PrefixForValidator(appparams.Bech32PrefixValAddr, appparams.Bech32PrefixValPub)
-			cfg.SetBech32PrefixForConsensusNode(appparams.Bech32PrefixConsAddr, appparams.Bech32PrefixConsPub)
-		}
-	})
+	sdkConfigMu.Lock()
+	defer sdkConfigMu.Unlock()
+	if _, err := appparams.SetSdkConfigAndSealFromEnv(appparams.DefaultFamilyBankAddressPrefix); err != nil {
+		panic(err)
+	}
+}
+
+// ActiveAddressPrefix returns the active Bech32 account address prefix (initializing with default "fbank" if needed).
+func ActiveAddressPrefix() string {
+	InitBech32Config()
+	return sdk.GetConfig().GetBech32AccountAddrPrefix()
 }
 
 func LoadOrGenerateMasterKey(rawEnv string, dataDir string) ([]byte, error) {

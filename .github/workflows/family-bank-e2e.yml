@@ -27,8 +27,8 @@ jobs:
         with:
           go-version: 1.23.4
 
-      - name: Run family-api unit tests (CGO_ENABLED=0)
-        run: CGO_ENABLED=0 go test -v ./internal/familyapi/...
+      - name: Run family-api and address-prefix unit tests (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go test -v ./app/params/... ./internal/familyapi/...
 
       - name: Set up Rust 1.88 (wasm32-unknown-unknown)
         uses: dtolnay/rust-toolchain@1.88.0
@@ -57,7 +57,7 @@ jobs:
 
       - name: Validate shell scripts and docker-compose.yml
         run: |
-          bash -n docker/entrypoint.sh scripts/backup.sh scripts/restore.sh scripts/test-e2e.sh contracts/family-core/build.sh
+          bash -n docker/entrypoint.sh scripts/backup.sh scripts/restore.sh scripts/test-e2e.sh scripts/test-prefix-e2e.sh contracts/family-core/build.sh
           node --check web/app.js
           node --check web/qr-codec.js
           node --check scripts/capture-screenshots.mjs
@@ -131,9 +131,15 @@ jobs:
           CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           BASE_URL="http://127.0.0.1:18080" OUT_DIR="out-screenshots" CHROME_BIN="$CHROME_BIN" node scripts/test-iban-ui.mjs
 
-      - name: Tear down e2e stack
+      - name: Tear down default e2e stack
         if: always()
         run: docker compose down -v --remove-orphans || true
+
+      - name: Run custom ADDRESS_PREFIX=home Compose E2E & restart-protection test (reusing built images)
+        env:
+          ADDRESS_PREFIX: "home"
+          SKIP_BUILD: "1"
+        run: ./scripts/test-prefix-e2e.sh
 
       - name: Upload live UI screenshots artifact
         uses: actions/upload-artifact@v4

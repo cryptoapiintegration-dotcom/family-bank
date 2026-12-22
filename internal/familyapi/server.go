@@ -333,12 +333,20 @@ func makeInitials(name string) string {
 	return strings.ToUpper(string(r1[:1]) + string(r2[:1]))
 }
 
+func (s *Server) addressPrefix() string {
+	if s.cfg.AddressPrefix != "" {
+		return s.cfg.AddressPrefix
+	}
+	return ActiveAddressPrefix()
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	st, err := s.chain.Status(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"status": "degraded",
-			"error":  err.Error(),
+			"status":         "degraded",
+			"address_prefix": s.addressPrefix(),
+			"error":          err.Error(),
 		})
 		return
 	}
@@ -346,6 +354,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":              "ok",
 		"chain_id":            st.ChainID,
+		"address_prefix":      s.addressPrefix(),
 		"latest_block_height": st.LatestBlockHeight,
 		"latest_block_time":   st.LatestBlockTime.Format(time.RFC3339),
 		"catching_up":         st.CatchingUp,
@@ -392,6 +401,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"initialized":    count > 0,
 		"google_enabled": s.cfg.GoogleEnabled(),
+		"address_prefix": s.addressPrefix(),
 		"bank_name":      bankName,
 		"kids":           kids,
 		"user":           cur,

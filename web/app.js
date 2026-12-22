@@ -2,6 +2,7 @@
 
 (() => {
   const state = {
+    addressPrefix: 'fbank',
     authStatus: null,
     authTab: 'login',
     kidSubmode: 'pin',
@@ -782,10 +783,36 @@
     await loadAuthAndRoute();
   }
 
+  function activeAddressPrefix() {
+    return state.addressPrefix || (window.FamilyBankQR && window.FamilyBankQR.getAddressPrefix ? window.FamilyBankQR.getAddressPrefix() : 'fbank');
+  }
+
+  function addressPlaceholder() {
+    return `${activeAddressPrefix()}1...`;
+  }
+
+  function syncAddressPrefix(prefix) {
+    if (typeof prefix === 'string' && /^[a-z][a-z0-9]{1,15}$/.test(prefix)) {
+      state.addressPrefix = prefix;
+      if (window.FamilyBankQR && typeof window.FamilyBankQR.setAddressPrefix === 'function') {
+        window.FamilyBankQR.setAddressPrefix(prefix);
+      }
+    }
+  }
+
   async function loadAuthAndRoute() {
     const prefillInvite = extractInviteFromURL();
     const incomingPayUrl = detectPayUrlFromLocation();
     let invalidIncomingErr = '';
+    try {
+      state.authStatus = await api('/api/v1/auth/status');
+      syncAddressPrefix(state.authStatus?.address_prefix);
+    } catch (err) {
+      state.authError = `Не удалось подключиться к family-api: ${err.message}`;
+      renderAuth();
+      return;
+    }
+
     if (incomingPayUrl && window.FamilyBankQR) {
       const parsed = window.FamilyBankQR.parsePaymentUrl(incomingPayUrl);
       if (parsed.ok) {
@@ -794,13 +821,6 @@
         invalidIncomingErr = parsed.error || 'Некорректная платёжная ссылка.';
         clearPendingPayUrl();
       }
-    }
-    try {
-      state.authStatus = await api('/api/v1/auth/status');
-    } catch (err) {
-      state.authError = `Не удалось подключиться к family-api: ${err.message}`;
-      renderAuth();
-      return;
     }
 
     if (!state.authStatus.initialized) {
@@ -865,6 +885,7 @@
 
   async function refreshDashboard() {
     state.dashboard = await api('/api/v1/dashboard');
+    syncAddressPrefix(state.dashboard?.address_prefix);
     const d = state.dashboard;
     const kids = (d.members || []).filter((m) => m.role === 'child');
     if (!state.selectedKidId && kids.length > 0) state.selectedKidId = kids[0].id;
@@ -925,7 +946,7 @@
       tabBody = `
         <h2 style="margin:0 0 6px;">Первичная настройка «Центробанка»</h2>
         <p style="margin:0 0 16px;color:var(--text-muted);font-size:13px;">
-          Первый зарегистрированный пользователь становится Родителем-администратором с автоматически созданным кошельком FirmaChain (<span class="mono">firma1...</span>).
+          Первый зарегистрированный пользователь становится Родителем-администратором с автоматически созданным кошельком (<span class="mono">${esc(addressPlaceholder())}</span>).
         </p>
         <form id="form-setup">
           <div class="form-field">
@@ -1038,7 +1059,7 @@
       tabBody = `
         <h2 style="margin:0 0 6px;">Регистрация по инвайт-коду</h2>
         <p style="margin:0 0 14px;color:var(--text-muted);font-size:13px;">
-          Введите одноразовый код от Родителю-администратора — система автоматически создаст ваш кошелёк <span class="mono">firma1...</span>.
+          Введите одноразовый код от Родителю-администратора — система автоматически создаст ваш кошелёк <span class="mono">${esc(addressPlaceholder())}</span>.
         </p>
         <div class="segmented" style="margin-bottom:14px;">
           <button type="button" class="seg-btn ${state.inviteMethod === 'password' ? 'active' : ''}" data-action="invite-method" data-method="password" data-testid="auth-invite-method-password">Локальный пароль / PIN</button>
@@ -1123,7 +1144,7 @@
             Все счета, эмиссия, детские бонусы и копилки с календарными процентами хранятся в локальном блокчейне FirmaChain, а категории и отчёты — в SQLite WAL.
           </p>
           <div class="auth-feature-list">
-            <div class="auth-feature-item"><span class="auth-feature-dot"></span><span>Автоматические кошельки <span class="mono">firma1...</span> с шифрованием AES-256-GCM</span></div>
+            <div class="auth-feature-item"><span class="auth-feature-dot"></span><span>Автоматические кошельки <span class="mono">${esc(addressPlaceholder())}</span> с шифрованием AES-256-GCM</span></div>
             <div class="auth-feature-item"><span class="auth-feature-dot"></span><span>Работает в локальной сети без интернета и внешних CDN</span></div>
             <div class="auth-feature-item"><span class="auth-feature-dot"></span><span>Календарные проценты копилки Actual/365 Fixed, устойчивые к простоям</span></div>
           </div>
@@ -3697,7 +3718,7 @@
             },
           });
           closeModal();
-          showToast('Участник добавлен, кошелёк firma1... создан');
+          showToast(`Участник добавлен, кошелёк ${addressPlaceholder()} создан`);
           await refreshDashboard();
           renderChrome();
           renderScreen();
@@ -4314,7 +4335,7 @@
         </div>
         <div style="display:flex;gap:8px;justify-content:flex-end;">
           <button type="button" class="btn btn-outline" data-action="close-modal">Отмена</button>
-          <button type="submit" class="btn btn-primary" data-testid="add-member-submit">Создать с кошельком firma1...</button>
+          <button type="submit" class="btn btn-primary" data-testid="add-member-submit">Создать с кошельком ${esc(addressPlaceholder())}</button>
         </div>
       </form>
     `);
@@ -4685,7 +4706,7 @@
               </div>
               <div class="segmented" style="padding:2px;">
                 <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'iban' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="iban">Семейный IBAN</button>
-                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'address' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="address">firma1...</button>
+                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'address' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="address">${esc(addressPlaceholder())}</button>
               </div>
             </div>
             <div class="qr-iban-line mono" id="qr-receive-requisite-line">

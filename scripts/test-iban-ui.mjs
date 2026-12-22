@@ -265,7 +265,11 @@ async function main() {
     })()`);
     assert(IBAN_GROUPED_RE.test(familyRowCheck.iban), `Family IBAN invalid: "${familyRowCheck.iban}"`);
     assert(familyRowCheck.hasCopyIban, 'Missing copy-iban button on #family');
-    assert(familyRowCheck.addr.startsWith('firma1') && familyRowCheck.hasCopyAddr, 'Missing firma1 address/copy on #family');
+    const expectedPrefix = process.env.ADDRESS_PREFIX || 'fbank';
+    assert(
+      familyRowCheck.addr.startsWith(`${expectedPrefix}1`) && familyRowCheck.hasCopyAddr,
+      `Missing ${expectedPrefix}1 address/copy on #family (got: "${familyRowCheck.addr}")`
+    );
     await assertNoOverflowAndShot('13-iban-family-desktop.png');
 
     // Return to #dashboard and open transfer modal.

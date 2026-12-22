@@ -2,7 +2,7 @@
 # Shared entrypoint of the docker/<network> images.
 # First start: build genesis from this repo (scripts/init-genesis.sh), create a
 # single local validator (gentx) and tune config. Then exec firmachaind.
-# Env: CHAIN_ID, MONIKER, FIRMACHAIN_HOME, MIN_GAS_PRICES, SEEDS, PERSISTENT_PEERS,
+# Env: CHAIN_ID, MONIKER, ADDRESS_PREFIX, FIRMACHAIN_HOME, MIN_GAS_PRICES, SEEDS, PERSISTENT_PEERS,
 #      TIMEOUT_COMMIT, CREATE_EMPTY_BLOCKS, CREATE_EMPTY_BLOCKS_INTERVAL, LOG_LEVEL,
 #      PRUNING, PRUNING_KEEP_RECENT, PRUNING_INTERVAL, IAVL_CACHE_SIZE, MIN_RETAIN_BLOCKS,
 #      GENESIS_FILE (use a provided genesis instead of a local validator).
@@ -12,6 +12,16 @@ umask 077
 home="${FIRMACHAIN_HOME:-/var/lib/firmachain}"
 chain_id="${CHAIN_ID:?CHAIN_ID is required}"
 moniker="${MONIKER:-moniker}"
+if [ "${ADDRESS_PREFIX+x}" = "x" ]; then
+  address_prefix="$ADDRESS_PREFIX"
+else
+  address_prefix="firma"
+fi
+if [[ ! "$address_prefix" =~ ^[a-z][a-z0-9]{1,15}$ ]]; then
+  echo "Invalid ADDRESS_PREFIX '$address_prefix': expected ^[a-z][a-z0-9]{1,15}$ (2..16 lowercase ASCII letters/digits starting with a letter)" >&2
+  exit 1
+fi
+export ADDRESS_PREFIX="$address_prefix"
 bin=/usr/local/bin/firmachaind
 cfg="$home/config"
 
@@ -25,6 +35,43 @@ check_chain_id() {
   }
 }
 
+check_bech32_addr_prefix() {
+  local addr="$1" source_desc="$2" hrp
+  if [[ "$addr" != *1* ]]; then
+    echo "Invalid Bech32 address '$addr' in $source_desc (expected prefix '$address_prefix')" >&2
+    exit 1
+  fi
+  hrp="${addr%1*}"
+  if [ "$hrp" != "$address_prefix" ]; then
+    echo "Existing genesis/state address prefix '$hrp' ($addr in $source_desc) does not match ADDRESS_PREFIX '$address_prefix'" >&2
+    exit 1
+  fi
+}
+
+check_genesis_address_prefix() {
+  local genesis_file="$1" addr
+  while IFS= read -r addr; do
+    [ -n "$addr" ] || continue
+    check_bech32_addr_prefix "$addr" "$genesis_file"
+  done < <(jq -r '
+    [
+      (.app_state.auth.accounts[]? | (.address // .base_account.address // .base_vesting_account.base_account.address // empty)),
+      (.app_state.bank.balances[]?.address // empty)
+    ] | unique | .[]
+  ' "$genesis_file")
+}
+
+check_treasury_address_prefix() {
+  local treasury_file="$1" addr
+  [ -f "$treasury_file" ] || return 0
+  addr=$(jq -r '.address // empty' "$treasury_file") || {
+    echo "Invalid bootstrap treasury JSON: $treasury_file" >&2; exit 1;
+  }
+  if [ -n "$addr" ]; then
+    check_bech32_addr_prefix "$addr" "$treasury_file"
+  fi
+}
+
 if [ "${1:-start}" = "start" ]; then
   mkdir -p -- "$home"
   # The kernel releases the lock on exit, including abrupt process termination.
@@ -35,6 +82,15 @@ if [ "${1:-start}" = "start" ]; then
       echo "Initialized chain ID does not match CHAIN_ID '$chain_id': $home/.initialized" >&2; exit 1;
     }
     check_chain_id "$cfg/genesis.json"
+    if [ -f "$home/.address_prefix" ]; then
+      saved_prefix="$(cat "$home/.address_prefix")"
+      [ "$saved_prefix" = "$address_prefix" ] || {
+        echo "Initialized ADDRESS_PREFIX '$saved_prefix' ($home/.address_prefix) does not match ADDRESS_PREFIX '$address_prefix'" >&2
+        exit 1
+      }
+    fi
+    check_genesis_address_prefix "$cfg/genesis.json"
+    check_treasury_address_prefix "$home/bootstrap-treasury.json"
   fi
 fi
 
@@ -59,6 +115,7 @@ if [ "${1:-start}" = "start" ] && [ ! -f "$home/.initialized" ]; then
   if [ -n "${GENESIS_FILE:-}" ]; then
     cp "$GENESIS_FILE" "$cfg/genesis.json"
     /usr/local/bin/genesis-patch.sh "$cfg/genesis.json"
+    check_genesis_address_prefix "$cfg/genesis.json"
     "$bin" genesis validate --home "$home"
   else
     # Disable downtime slashing/jailing so the local validator survives arbitrary offline periods
@@ -126,11 +183,15 @@ if [ "${1:-start}" = "start" ] && [ ! -f "$home/.initialized" ]; then
     sed -i "s|^min-retain-blocks = .*|min-retain-blocks = $MIN_RETAIN_BLOCKS|" "$cfg/app.toml"
   fi
   check_chain_id "$cfg/genesis.json"
+  check_genesis_address_prefix "$cfg/genesis.json"
+  check_treasury_address_prefix "$home/bootstrap-treasury.json"
   # A failed publish is retried from a fresh staging home under the intent marker.
   for name in config data keyring-test validator-key.txt bootstrap-treasury.json; do
     rm -rf -- "$final_home/$name"
     if [ -e "$home/$name" ]; then mv -- "$home/$name" "$final_home/$name"; fi
   done
+  printf '%s\n' "$address_prefix" > "$final_home/.address_prefix.tmp"
+  mv -- "$final_home/.address_prefix.tmp" "$final_home/.address_prefix"
   printf '%s\n' "$chain_id" > "$final_home/.initialized.tmp"
   mv -- "$final_home/.initialized.tmp" "$final_home/.initialized"
   rm -rf -- "$home"

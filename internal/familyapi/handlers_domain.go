@@ -403,6 +403,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":                  cur,
 		"bank_name":             bankName,
+		"address_prefix":        s.addressPrefix(),
 		"family_timezone":       s.cfg.FamilyTimezone,
 		"grand_total_urub":      grandTotal,
 		"total_supply_urub":     totalSupply,
@@ -1178,7 +1179,8 @@ func (s *Server) handlePayResolve(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
-	parsed, perr := ParsePaymentURL(rawURL)
+	prefix := s.addressPrefix()
+	parsed, perr := ParsePaymentURLWithPrefix(rawURL, prefix)
 	if perr != nil {
 		writeJSON(w, http.StatusBadRequest, perr)
 		return
@@ -1203,13 +1205,13 @@ func (s *Server) handlePayResolve(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		if iban, derr := DeriveFamilyIBAN(recipientAddr, parsed.Currency.Denom); derr == nil {
+		if iban, derr := DeriveIBANForPrefix(recipientAddr, parsed.Currency.Denom, prefix); derr == nil {
 			recipientIBAN = iban
 		}
 	} else {
 		recipientIBAN = parsed.To
 		for i := range users {
-			derived, derr := DeriveFamilyIBAN(users[i].WalletAddr, parsed.Currency.Denom)
+			derived, derr := DeriveIBANForPrefix(users[i].WalletAddr, parsed.Currency.Denom, prefix)
 			if derr == nil && derived == parsed.To {
 				uCopy := users[i]
 				matchedUser = &uCopy
@@ -1241,7 +1243,7 @@ func (s *Server) handlePayResolve(w http.ResponseWriter, r *http.Request) {
 		}
 		origin = scheme + "://" + r.Host
 	}
-	webURL, customURI, _ := BuildPaymentURL(origin, BuildPayURLRequest{
+	webURL, customURI, _ := BuildPaymentURLWithPrefix(origin, prefix, BuildPayURLRequest{
 		To:       parsed.To,
 		Currency: parsed.Currency.Code,
 		Amount:   parsed.Amount,
@@ -1318,8 +1320,9 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	denom := reqDenom
 	dest := strings.TrimSpace(req.ToAddr)
-	if dest != "" && !ValidateFirmaAddress(dest) {
-		writeError(w, http.StatusBadRequest, "некорректный адрес получателя firma1...")
+	prefix := s.addressPrefix()
+	if dest != "" && !ValidateBech32AddressForPrefix(dest, prefix) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес получателя %s1...", prefix))
 		return
 	}
 	resolvedIBAN := ""

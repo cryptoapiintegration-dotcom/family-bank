@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cosmos/cosmos-sdk/types/bech32"
+	appparams "github.com/firmachain/firmachain/app/params"
 )
 
 const (
@@ -154,16 +155,25 @@ func ibanTagForCode(code string) string {
 	return u
 }
 
-// ValidateFirmaAddress verifies a FirmaChain Bech32 account address (firma1..., 44 lowercase chars, 20 bytes).
-func ValidateFirmaAddress(addr string) bool {
-	if len(addr) != 44 || addr != strings.ToLower(addr) || !strings.HasPrefix(addr, "firma1") {
+// ValidateBech32AddressForPrefix verifies a lowercase Bech32 account address for prefix
+// (len(prefix)+39 chars, 20-byte decoded payload, matching HRP).
+func ValidateBech32AddressForPrefix(addr, prefix string) bool {
+	if err := appparams.ValidateAddressPrefix(prefix); err != nil {
+		return false
+	}
+	if len(addr) != len(prefix)+39 || addr != strings.ToLower(addr) || !strings.HasPrefix(addr, prefix+"1") {
 		return false
 	}
 	hrp, data, err := bech32.DecodeAndConvert(addr)
 	if err != nil {
 		return false
 	}
-	return hrp == "firma" && len(data) == 20
+	return hrp == prefix && len(data) == 20
+}
+
+// ValidateBech32Address verifies a Bech32 account address against the active AddressPrefix.
+func ValidateBech32Address(addr string) bool {
+	return ValidateBech32AddressForPrefix(addr, ActiveAddressPrefix())
 }
 
 // DeriveFamilyIBAN deterministically derives a 24-char ISO 13616-1 / ISO 7064 mod-97 Family IBAN
@@ -261,12 +271,22 @@ func ValidatePayMemo(raw string) (string, *PayURLError) {
 	return trimmed, nil
 }
 
-// ParsePaymentURL parses and validates all 4 equivalent forms of the unified payment URL scheme:
+// ParsePaymentURL parses and validates all 4 equivalent forms of the unified payment URL scheme
+// against the active AddressPrefix.
+func ParsePaymentURL(rawInput string) (*ParsedPayURL, *PayURLError) {
+	return ParsePaymentURLWithPrefix(rawInput, ActiveAddressPrefix())
+}
+
+// ParsePaymentURLWithPrefix parses and validates all 4 equivalent forms of the unified payment URL scheme
+// against the specified Bech32 address prefix:
 //   - http(s)://<host>[:<port>]/pay?...
 //   - http(s)://<host>[:<port>]/#pay?... (or #pay?... / #/pay?...)
 //   - /pay?...
 //   - familybank://pay?... (or familybank:///pay?...)
-func ParsePaymentURL(rawInput string) (*ParsedPayURL, *PayURLError) {
+func ParsePaymentURLWithPrefix(rawInput, prefix string) (*ParsedPayURL, *PayURLError) {
+	if prefix == "" {
+		prefix = ActiveAddressPrefix()
+	}
 	s := strings.TrimSpace(rawInput)
 	if s == "" {
 		return nil, newPayErr("empty_url", "платёжная ссылка пуста")
@@ -304,7 +324,7 @@ func ParsePaymentURL(rawInput string) (*ParsedPayURL, *PayURLError) {
 		cleanTo       string
 		ibanTag       string
 	)
-	if ValidateFirmaAddress(rawTo) {
+	if ValidateBech32AddressForPrefix(rawTo, prefix) {
 		recipientType = "bech32"
 		cleanTo = rawTo
 	} else if iban, tag, ok := ValidateFamilyIBAN(rawTo); ok {
@@ -312,7 +332,7 @@ func ParsePaymentURL(rawInput string) (*ParsedPayURL, *PayURLError) {
 		cleanTo = iban
 		ibanTag = tag
 	} else {
-		return nil, newPayErr("invalid_recipient", "некорректный получатель: ожидается Bech32-адрес firma1... или валидный семейный IBAN (FB...)")
+		return nil, newPayErr("invalid_recipient", fmt.Sprintf("некорректный получатель: ожидается Bech32-адрес %s1... или валидный семейный IBAN (FB...)", prefix))
 	}
 
 	var cur CurrencyMeta
@@ -485,8 +505,15 @@ func parseStrictQuery(rawQuery string) (map[string]string, *PayURLError) {
 	return out, nil
 }
 
-// BuildPaymentURL constructs canonical web and custom-scheme payment URLs after strict validation.
+// BuildPaymentURL constructs canonical web and custom-scheme payment URLs after strict validation
+// against the active AddressPrefix.
 func BuildPaymentURL(origin string, req BuildPayURLRequest) (webURL string, customURI string, perr *PayURLError) {
+	return BuildPaymentURLWithPrefix(origin, ActiveAddressPrefix(), req)
+}
+
+// BuildPaymentURLWithPrefix constructs canonical web and custom-scheme payment URLs after strict validation
+// against the specified Bech32 address prefix.
+func BuildPaymentURLWithPrefix(origin, prefix string, req BuildPayURLRequest) (webURL string, customURI string, perr *PayURLError) {
 	var parts []string
 	parts = append(parts, "v="+PayURLVersion)
 	parts = append(parts, "to="+url.QueryEscape(strings.TrimSpace(req.To)))
@@ -499,7 +526,7 @@ func BuildPaymentURL(origin string, req BuildPayURLRequest) (webURL string, cust
 	if req.Memo != "" {
 		parts = append(parts, "memo="+url.QueryEscape(req.Memo))
 	}
-	parsed, err := ParsePaymentURL("/pay?" + strings.Join(parts, "&"))
+	parsed, err := ParsePaymentURLWithPrefix("/pay?"+strings.Join(parts, "&"), prefix)
 	if err != nil {
 		return "", "", err
 	}
