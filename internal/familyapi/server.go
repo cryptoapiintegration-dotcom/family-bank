@@ -75,6 +75,8 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/family/members", s.requireAuth(s.handleListMembers))
 	s.mux.HandleFunc("POST /api/v1/family/members", s.requireAdmin(s.handleCreateMember))
+	s.mux.HandleFunc("GET /api/v1/family/settings", s.requireAdmin(s.handleGetFamilySettings))
+	s.mux.HandleFunc("PUT /api/v1/family/settings", s.requireAdmin(s.handleUpdateFamilySettings))
 	s.mux.HandleFunc("GET /api/v1/family/invites", s.requireAdmin(s.handleListInvites))
 	s.mux.HandleFunc("POST /api/v1/family/invites", s.requireAdmin(s.handleCreateInvite))
 	s.mux.HandleFunc("POST /api/v1/family/members/{id}/reset-pin", s.requireAdmin(s.handleResetPin))

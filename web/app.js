@@ -28,6 +28,7 @@
       txs: [],
       loading: false,
       error: '',
+      forbidden: false,
     },
     editingCommentKey: null,
     editingCatKey: null,
@@ -771,9 +772,12 @@
       const h = (window.location.hash || '').replace(/^#/, '');
       if (SCREEN_META[h] && h !== 'account' && state.screen !== h) {
         state.screen = h;
-        if (h === 'reports' && state.dashboard.user.role !== 'child') {
-          await loadReport();
+        if (h === 'dashboard' || h === 'family') {
+          await refreshDashboard();
+        } else if (h === 'reports' && state.dashboard.user.role !== 'child') {
+          await refreshDashboard();
         } else if (h === 'transactions') {
+          await refreshDashboard();
           await loadFilteredTxs();
         }
         renderChrome();
@@ -887,14 +891,22 @@
     state.dashboard = await api('/api/v1/dashboard');
     syncAddressPrefix(state.dashboard?.address_prefix);
     const d = state.dashboard;
-    const kids = (d.members || []).filter((m) => m.role === 'child');
-    if (!state.selectedKidId && kids.length > 0) state.selectedKidId = kids[0].id;
-    if (!state.selectedVaultId && d.vaults && d.vaults.length > 0) state.selectedVaultId = d.vaults[0].vault_id;
-    if (!state.reportMemberId && d.members && d.members.length > 0) {
-      const other = d.members.find((m) => m.id !== d.user.id) || d.members[0];
-      state.reportMemberId = other.id;
+    const members = d.members || [];
+    const memberIds = new Set(members.map((m) => m.id));
+    const kids = members.filter((m) => m.role === 'child');
+    if ((!state.selectedKidId || !memberIds.has(state.selectedKidId)) && kids.length > 0) state.selectedKidId = kids[0].id;
+    if (!state.selectedVaultId || !(d.vaults || []).some((v) => v.vault_id === state.selectedVaultId)) {
+      state.selectedVaultId = d.vaults && d.vaults.length > 0 ? d.vaults[0].vault_id : null;
     }
-    if (state.screen === 'reports') {
+    if (state.txFilterMemberId && !memberIds.has(state.txFilterMemberId)) {
+      state.txFilterMemberId = '';
+      state.txFilteredList = null;
+    }
+    if ((!state.reportMemberId || !memberIds.has(state.reportMemberId)) && members.length > 0) {
+      const other = members.find((m) => m.id !== d.user.id) || members[0];
+      state.reportMemberId = other ? other.id : '';
+    }
+    if (state.screen === 'reports' && d.user?.role !== 'child') {
       await loadReport();
     }
   }
@@ -1286,6 +1298,21 @@
   }
 
   function renderRoleForbiddenCard(sectionTitle) {
+    const role = state.dashboard?.user?.role || 'child';
+    if (role === 'parent') {
+      return `
+        <div class="role-forbidden-card" data-testid="role-forbidden-card">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+            <span class="member-role-pill parent">Родитель</span>
+            <strong style="font-size:17px;">Доступ ограничен</strong>
+          </div>
+          <p style="margin:0 0 14px;color:var(--text-secondary);font-size:13.5px;line-height:1.5;">
+            Раздел «${esc(sectionTitle)}» скрыт настройками администратора («Центробанка»). Вы можете просматривать свои счета, счета детей и общие переводы.
+          </p>
+          <button type="button" class="btn btn-primary" data-action="go-screen" data-screen="dashboard">← Вернуться в «Мой кошелёк»</button>
+        </div>
+      `;
+    }
     return `
       <div class="role-forbidden-card" data-testid="role-forbidden-card">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
@@ -1776,12 +1803,19 @@
     const targetMemberId = state.accountView.memberId || u.id;
     const targetDenom = String(state.accountView.denom || 'urub').toLowerCase();
 
-    if (u.role === 'child' && targetMemberId !== u.id) {
-      return renderRoleForbiddenCard('Выписка чужого счёта');
+    if ((u.role === 'child' && targetMemberId !== u.id) || state.accountView.forbidden) {
+      return renderRoleForbiddenCard('Выписка счёта');
     }
 
     const member = members.find((m) => m.id === targetMemberId);
     if (!member) {
+      if (state.accountView.loading) {
+        return `
+          <div class="card" data-testid="account-statement-screen">
+            <div style="padding:18px;color:var(--text-muted);">Загрузка выписки…</div>
+          </div>
+        `;
+      }
       return `
         <div class="card" data-testid="account-statement-screen">
           <h3 style="margin-top:0;">Счёт не найден</h3>
@@ -1921,16 +1955,37 @@
 
   function renderTxMiniRow(tx) {
     const sender = findMemberByAddr(tx.sender_addr);
+    const senderLabel = sender ? sender.display_name : tx.sender_name || shortAddr(tx.sender_addr);
     const label = tx.comment || tx.onchain_memo || opKindLabel(tx.op_kind);
     const isOut = tx.op_kind === 'expense' || tx.op_kind === 'burn';
     return `
       <div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;">
         <div style="min-width:0;">
           <div style="font-weight:600;font-size:13px;overflow-wrap:anywhere;">${esc(label)}</div>
-          <div style="font-size:12px;color:var(--text-muted);">${esc(sender ? sender.display_name : shortAddr(tx.sender_addr))} • ${formatDateTime(tx.block_time_utc)}</div>
+          <div style="font-size:12px;color:var(--text-muted);">${esc(senderLabel)} • ${formatDateTime(tx.block_time_utc)}</div>
         </div>
         <div class="num" style="font-weight:700;white-space:nowrap;color:${isOut ? 'var(--rose-600)' : 'var(--text-main)'};">
           ${(isOut ? '−' : '') + formatAmount(tx.amount_raw, tx.denom)}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderCbVisibilitySettingCard(d) {
+    const checked = Boolean(d.show_cb_accounts_to_parents);
+    return `
+      <div class="card cb-visibility-card" data-testid="cb-visibility-settings-card" style="margin-bottom:20px;">
+        <div class="cb-visibility-row">
+          <div class="cb-visibility-copy">
+            <div class="card-title" style="font-size:15px;">Видимость счетов Центробанка для родителей</div>
+            <div class="card-subtitle" style="margin-top:3px;">
+              По умолчанию счета, балансы, копилки и выписка администратора скрыты от роли «Родитель» (общие переводы остаются видны).
+            </div>
+          </div>
+          <label class="toggle-switch-wrap">
+            <input type="checkbox" class="toggle-switch-input" id="toggle-show-cb-accounts" data-action="toggle-show-cb-accounts" data-testid="toggle-show-cb-accounts" ${checked ? 'checked' : ''} />
+            <span class="toggle-switch-text">Показывать счета Центробанка родителям</span>
+          </label>
         </div>
       </div>
     `;
@@ -1960,6 +2015,7 @@
 
     return `
       <div data-testid="treasury-screen">
+        ${renderCbVisibilitySettingCard(d)}
         <div class="card cb-hero-card" style="margin-bottom:20px;">
           <div class="kpi-grid kpi-grid-3">
             <div class="kpi-card">
@@ -2184,7 +2240,8 @@
           : `<div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap;">
                <button type="button" class="btn btn-primary" data-action="open-add-member" data-testid="btn-add-member">+ Добавить участника</button>
                <button type="button" class="btn btn-outline" data-action="open-create-invite" data-testid="btn-create-invite">Выпустить инвайт-код</button>
-             </div>`
+             </div>
+             ${renderCbVisibilitySettingCard(d)}`
       }
 
       <div class="card">
@@ -2362,6 +2419,8 @@
 
     const recLabel = rec
       ? rec.display_name
+      : tx.recipient_name
+      ? tx.recipient_name
       : tx.recipient_addr === 'external'
       ? 'Внешняя трата'
       : tx.recipient_addr === 'burned'
@@ -2369,6 +2428,8 @@
       : shortAddr(tx.recipient_addr);
     const senderLabel = sender
       ? sender.display_name
+      : tx.sender_name
+      ? tx.sender_name
       : tx.sender_addr === 'treasury'
       ? 'Центробанк (Казна)'
       : shortAddr(tx.sender_addr);
@@ -2990,7 +3051,7 @@
             <div>
               <div class="card-title">Конвертер бонусов (ubonus → валюта)</div>
               <div class="card-subtitle" data-testid="convert-rate-label">
-                Курс: ${rateDen} ★ = ${rateNum > 0 ? formatAmount(rateNum, selectedConvertDenom) : 'не задан'} • Резерв: ${formatAmount(convEntry.redemption_reserve, selectedConvertDenom)}
+                Курс: ${rateDen} ★ = ${rateNum > 0 ? formatAmount(rateNum, selectedConvertDenom) : 'не задан'}${d.user.role === 'admin' ? ` • Резерв: ${formatAmount(convEntry.redemption_reserve, selectedConvertDenom)}` : ''}
               </div>
             </div>
           </div>
@@ -3163,7 +3224,7 @@
           state.txFilterDenom = 'all';
           state.txFilteredList = null;
           state.txSearch = '';
-          state.accountView = { memberId: '', denom: 'urub', prevScreen: 'dashboard', txs: [], loading: false, error: '' };
+          state.accountView = { memberId: '', denom: 'urub', prevScreen: 'dashboard', txs: [], loading: false, error: '', forbidden: false };
           state.qrReceive.targetMemberId = '';
           await loadAuthAndRoute();
         } else if (action === 'copy-account-iban') {
@@ -3400,6 +3461,28 @@
         const meta = DENOM_META[el.value] || DENOM_META.ubonus;
         if (lbl) lbl.textContent = el.value === 'ubonus' ? 'Размер награды (целое число ★)' : `Размер награды (${meta.code} ${meta.symbol})`;
         if (inp) inp.placeholder = el.value === 'ubonus' ? '50' : '5.00';
+      } else if (el.dataset.action === 'toggle-show-cb-accounts') {
+        const nextVal = Boolean(el.checked);
+        el.disabled = true;
+        try {
+          await api('/api/v1/family/settings', {
+            method: 'PUT',
+            body: { show_cb_accounts_to_parents: nextVal },
+          });
+          await refreshDashboard();
+          showToast(
+            nextVal
+              ? 'Счета Центробанка теперь видны родителям'
+              : 'Счета Центробанка скрыты от родителей',
+            'success'
+          );
+          renderScreen();
+        } catch (err) {
+          el.checked = !nextVal;
+          showToast(err.message || 'Не удалось сохранить настройку', 'error');
+        } finally {
+          el.disabled = false;
+        }
       } else if (el.dataset.action === 'save-cat') {
         await saveAnnotation(
           el.dataset.txHash,
@@ -3903,12 +3986,16 @@
   }
 
   async function openAccountStatement(memberId, denom, { updateHash = true } = {}) {
+    if (state.dashboard?.user?.role === 'parent' && !(state.dashboard.members || []).some((m) => m.id === memberId)) {
+      await refreshDashboard();
+    }
     const prev = state.screen !== 'account' ? state.screen : state.accountView.prevScreen || 'dashboard';
     state.screen = 'account';
     state.accountView.prevScreen = prev;
     state.accountView.memberId = memberId;
     state.accountView.denom = String(denom || 'urub').toLowerCase();
     state.accountView.error = '';
+    state.accountView.forbidden = false;
     if (updateHash) {
       window.location.hash = `#account/${encodeURIComponent(memberId)}/${encodeURIComponent(state.accountView.denom)}`;
     }
@@ -3923,10 +4010,12 @@
     if (!u) return;
     const memberId = state.accountView.memberId || u.id;
     const denom = state.accountView.denom || 'urub';
+    state.accountView.forbidden = false;
     if (u.role === 'child' && memberId !== u.id) {
       state.accountView.txs = [];
       state.accountView.loading = false;
       state.accountView.error = '';
+      state.accountView.forbidden = true;
       return;
     }
     state.accountView.loading = true;
@@ -3936,7 +4025,12 @@
       const res = await api(`/api/v1/txs?${params.toString()}`);
       state.accountView.txs = res.transactions || [];
     } catch (err) {
-      state.accountView.error = err.message || 'Не удалось загрузить выписку';
+      if (err && err.status === 403) {
+        state.accountView.forbidden = true;
+        state.accountView.error = '';
+      } else {
+        state.accountView.error = err.message || 'Не удалось загрузить выписку';
+      }
       state.accountView.txs = [];
     } finally {
       state.accountView.loading = false;

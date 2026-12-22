@@ -77,6 +77,8 @@ type TxLedgerEntry struct {
 	OpKind        string `json:"op_kind"`
 	SenderAddr    string `json:"sender_addr"`
 	RecipientAddr string `json:"recipient_addr"`
+	SenderName    string `json:"sender_name,omitempty"`
+	RecipientName string `json:"recipient_name,omitempty"`
 	Denom         string `json:"denom"`
 	AmountRaw     string `json:"amount_raw"`
 	OnchainMemo   string `json:"onchain_memo"`
@@ -441,6 +443,8 @@ func (s *Store) migrateAnnotationEventIndex() error {
 	return nil
 }
 
+const SettingShowCBAccountsToParents = "show_cb_accounts_to_parents"
+
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 	var val string
 	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
@@ -456,6 +460,22 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 		key, value,
 	)
 	return err
+}
+
+func (s *Store) GetShowCBAccountsToParents(ctx context.Context) (bool, error) {
+	val, err := s.GetSetting(ctx, SettingShowCBAccountsToParents)
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(strings.TrimSpace(val), "true"), nil
+}
+
+func (s *Store) SetShowCBAccountsToParents(ctx context.Context, show bool) error {
+	v := "false"
+	if show {
+		v = "true"
+	}
+	return s.SetSetting(ctx, SettingShowCBAccountsToParents, v)
 }
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
@@ -868,12 +888,35 @@ func (s *Store) InsertLedgerEntries(ctx context.Context, entries []TxLedgerEntry
 }
 
 type LedgerFilter struct {
-	Addr         string
-	Denom        string
-	OpKind       string
-	Query        string
-	ExcludeRates bool
-	Limit        int
+	Addr            string
+	Denom           string
+	OpKind          string
+	Query           string
+	ExcludeRates    bool
+	RestrictToAddrs bool
+	AllowedAddrs    []string
+	Limit           int
+}
+
+func (s *Store) GetLedgerEntry(ctx context.Context, txHash string, msgIndex, eventIndex int) (*TxLedgerEntry, error) {
+	var e TxLedgerEntry
+	err := s.db.QueryRowContext(ctx, `
+		SELECT tx_hash, msg_index, event_index, height, block_hash, block_time_utc,
+		       op_kind, sender_addr, recipient_addr, denom, amount_raw, onchain_memo
+		FROM tx_ledger
+		WHERE tx_hash = ? AND msg_index = ? AND event_index = ?`,
+		txHash, msgIndex, eventIndex,
+	).Scan(
+		&e.TxHash, &e.MsgIndex, &e.EventIndex, &e.Height, &e.BlockHash, &e.BlockTimeUTC,
+		&e.OpKind, &e.SenderAddr, &e.RecipientAddr, &e.Denom, &e.AmountRaw, &e.OnchainMemo,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &e, nil
 }
 
 func (s *Store) ListLedger(ctx context.Context, limit int) ([]TxLedgerEntry, error) {
@@ -881,6 +924,9 @@ func (s *Store) ListLedger(ctx context.Context, limit int) ([]TxLedgerEntry, err
 }
 
 func (s *Store) ListLedgerFiltered(ctx context.Context, f LedgerFilter) ([]TxLedgerEntry, error) {
+	if f.RestrictToAddrs && len(f.AllowedAddrs) == 0 {
+		return []TxLedgerEntry{}, nil
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 200
@@ -931,6 +977,18 @@ func (s *Store) ListLedgerFiltered(ctx context.Context, f LedgerFilter) ([]TxLed
 		where = append(where, "l.op_kind = ?")
 		args = append(args, opKind)
 	}
+	if f.RestrictToAddrs {
+		placeholders := make([]string, len(f.AllowedAddrs))
+		for i, a := range f.AllowedAddrs {
+			placeholders[i] = "?"
+			args = append(args, a)
+		}
+		for _, a := range f.AllowedAddrs {
+			args = append(args, a)
+		}
+		ph := strings.Join(placeholders, ",")
+		where = append(where, fmt.Sprintf("(l.sender_addr IN (%s) OR l.recipient_addr IN (%s))", ph, ph))
+	}
 
 	query := `
 		SELECT
@@ -979,7 +1037,26 @@ func (s *Store) ListLedgerFiltered(ctx context.Context, f LedgerFilter) ([]TxLed
 			break
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		if users, uErr := s.ListUsers(ctx); uErr == nil {
+			names := make(map[string]string, len(users))
+			for _, u := range users {
+				names[u.WalletAddr] = u.DisplayName
+			}
+			for i := range out {
+				if name, ok := names[out[i].SenderAddr]; ok {
+					out[i].SenderName = name
+				}
+				if name, ok := names[out[i].RecipientAddr]; ok {
+					out[i].RecipientName = name
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) UpsertAnnotation(
@@ -1143,6 +1220,10 @@ func PeriodBounds(period string, ref time.Time, loc *time.Location) (fromUTC, to
 }
 
 func (s *Store) BuildReport(ctx context.Context, period, slice, targetAddr string, ref time.Time, loc *time.Location) (*SpendingReport, error) {
+	return s.BuildReportForRole(ctx, period, slice, targetAddr, true, ref, loc)
+}
+
+func (s *Store) BuildReportForRole(ctx context.Context, period, slice, targetAddr string, includeAdmin bool, ref time.Time, loc *time.Location) (*SpendingReport, error) {
 	if period != "week" && period != "month" && period != "year" {
 		period = "month"
 	}
@@ -1156,8 +1237,14 @@ func (s *Store) BuildReport(ctx context.Context, period, slice, targetAddr strin
 		return nil, err
 	}
 	familyAddrs := make(map[string]User, len(users))
+	visibleUsers := make([]User, 0, len(users))
+	visibleAddrs := make(map[string]bool, len(users))
 	for _, u := range users {
 		familyAddrs[u.WalletAddr] = u
+		if includeAdmin || u.Role != "admin" {
+			visibleUsers = append(visibleUsers, u)
+			visibleAddrs[u.WalletAddr] = true
+		}
 	}
 
 	cats, err := s.ListCategories(ctx)
@@ -1204,7 +1291,7 @@ func (s *Store) BuildReport(ctx context.Context, period, slice, targetAddr strin
 	queryPeriod := func(start, end int64) (total int64, excluded int64, byCat map[string]*ReportCategoryRow, byMember map[string]*ReportMemberRow, err error) {
 		byCat = make(map[string]*ReportCategoryRow)
 		byMember = make(map[string]*ReportMemberRow)
-		for _, u := range users {
+		for _, u := range visibleUsers {
 			byMember[u.WalletAddr] = &ReportMemberRow{
 				UserID:      u.ID,
 				DisplayName: u.DisplayName,
@@ -1237,12 +1324,19 @@ func (s *Store) BuildReport(ctx context.Context, period, slice, targetAddr strin
 			}
 
 			if isInternal(opKind, sender, recipient, catID) {
-				if slice == "family" || sender == targetAddr {
+				if slice == "family" {
+					if includeAdmin || visibleAddrs[sender] || visibleAddrs[recipient] {
+						excluded += amt
+					}
+				} else if sender == targetAddr {
 					excluded += amt
 				}
 				continue
 			}
 			if !isExpense(opKind, sender, recipient, catID) {
+				continue
+			}
+			if !includeAdmin && !visibleAddrs[sender] {
 				continue
 			}
 
@@ -1297,8 +1391,8 @@ func (s *Store) BuildReport(ctx context.Context, period, slice, targetAddr strin
 		catRows = append(catRows, *r)
 	}
 
-	memberRows := make([]ReportMemberRow, 0, len(users))
-	for _, u := range users {
+	memberRows := make([]ReportMemberRow, 0, len(visibleUsers))
+	for _, u := range visibleUsers {
 		if m, ok := byMember[u.WalletAddr]; ok {
 			memberRows = append(memberRows, *m)
 		}
