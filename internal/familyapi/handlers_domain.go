@@ -103,6 +103,21 @@ type MemberWithBalances struct {
 	IBANs         map[string]string `json:"ibans"`
 }
 
+// MemberRecipientView exposes only transfer recipient requisites for foreign members
+// when viewed by a child role (no balances, no daily limits, no auth flags).
+type MemberRecipientView struct {
+	ID            string            `json:"id"`
+	DisplayName   string            `json:"display_name"`
+	Relation      string            `json:"relation"`
+	Role          string            `json:"role"`
+	WalletAddr    string            `json:"wallet_addr"`
+	AvatarKey     string            `json:"avatar_key"`
+	AccentColor   string            `json:"accent_color"`
+	IBAN          string            `json:"iban"`
+	IBANFormatted string            `json:"iban_formatted"`
+	IBANs         map[string]string `json:"ibans"`
+}
+
 type VaultWithPreview struct {
 	ContractVault
 	Preview *VaultPreview `json:"preview,omitempty"`
@@ -235,40 +250,143 @@ func (s *Server) collectActiveDenoms(ctx context.Context, extraBalances []map[st
 	return normalizeFamilyDenoms(raw), nil
 }
 
-func (s *Server) listMembersWithBalances(ctx context.Context) ([]MemberWithBalances, int64, error) {
+func splitUserAddrs(users []User) (adminAddrs map[string]bool, nonAdminAddrs []string, nonAdminSet map[string]bool) {
+	adminAddrs = make(map[string]bool)
+	nonAdminSet = make(map[string]bool)
+	for _, u := range users {
+		if u.Role == "admin" {
+			adminAddrs[u.WalletAddr] = true
+		} else {
+			nonAdminAddrs = append(nonAdminAddrs, u.WalletAddr)
+			nonAdminSet[u.WalletAddr] = true
+		}
+	}
+	return adminAddrs, nonAdminAddrs, nonAdminSet
+}
+
+func sanitizeCurrenciesForRole(role string, tokens []TokenInfo) []TokenInfo {
+	if role == "admin" {
+		return tokens
+	}
+	out := make([]TokenInfo, len(tokens))
+	for i, tok := range tokens {
+		tok.TotalSupply = 0
+		out[i] = tok
+	}
+	return out
+}
+
+func sanitizeContractConfigForRole(role string, cfg *ContractConfigView, conv []CurrencyConversionEntry) (*ContractConfigView, []CurrencyConversionEntry) {
+	if role == "admin" {
+		return cfg, conv
+	}
+	var cfgCopy *ContractConfigView
+	if cfg != nil {
+		c := *cfg
+		c.InterestReserveUrub = "0"
+		c.BonusRedemptionReserveUrub = "0"
+		c.BonusEmissionPoolUbonus = "0"
+		cfgCopy = &c
+	}
+	convCopy := make([]CurrencyConversionEntry, len(conv))
+	for i, e := range conv {
+		e.RedemptionReserve = "0"
+		convCopy[i] = e
+	}
+	return cfgCopy, convCopy
+}
+
+func filterVaultsForRole(vaults []VaultWithPreview, cur *User, showCB bool, adminAddrs map[string]bool) []VaultWithPreview {
+	if cur.Role == "admin" || (cur.Role == "parent" && showCB) {
+		return vaults
+	}
+	filtered := make([]VaultWithPreview, 0, len(vaults))
+	for _, v := range vaults {
+		if cur.Role == "child" {
+			if v.Owner == cur.WalletAddr {
+				filtered = append(filtered, v)
+			}
+		} else if cur.Role == "parent" {
+			if !adminAddrs[v.Owner] {
+				filtered = append(filtered, v)
+			}
+		}
+	}
+	return filtered
+}
+
+func (s *Server) listMembersForRole(ctx context.Context, cur *User, showCB bool) ([]any, int64, []User, error) {
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	allBalances := make([]map[string]int64, len(users))
+
+	balancesByIdx := make(map[int]map[string]int64, len(users))
+	var activeBalanceSamples []map[string]int64
 	for i, u := range users {
+		needBalances := false
+		switch cur.Role {
+		case "admin":
+			needBalances = true
+		case "parent":
+			needBalances = showCB || u.Role != "admin"
+		case "child":
+			needBalances = u.ID == cur.ID
+		}
+		if !needBalances {
+			continue
+		}
 		bals, err := s.chain.Balances(ctx, u.WalletAddr)
 		if err != nil {
-			return nil, 0, fmt.Errorf("chain balances for %s: %w", u.WalletAddr, err)
+			return nil, 0, nil, fmt.Errorf("chain balances for %s: %w", u.WalletAddr, err)
 		}
-		allBalances[i] = bals
+		balancesByIdx[i] = bals
+		activeBalanceSamples = append(activeBalanceSamples, bals)
 	}
-	activeDenoms, err := s.collectActiveDenoms(ctx, allBalances)
+
+	activeDenoms, err := s.collectActiveDenoms(ctx, activeBalanceSamples)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	out := make([]MemberWithBalances, 0, len(users))
+
+	out := make([]any, 0, len(users))
 	var grandTotal int64
 	for i, u := range users {
-		bals := allBalances[i]
-		rub := bals[DefaultRubDenom]
-		bonus := bals[DefaultBonusDenom]
-		grandTotal += rub
-		filteredBalances := make(map[string]int64, len(activeDenoms))
+		if cur.Role == "parent" && !showCB && u.Role == "admin" {
+			continue
+		}
 		ibans := make(map[string]string, len(activeDenoms))
 		for _, denom := range activeDenoms {
-			filteredBalances[denom] = bals[denom]
 			if derived, dErr := DeriveIBAN(u.WalletAddr, denom); dErr == nil {
 				ibans[denom] = derived
 			}
 		}
 		primaryIBAN := ibans[DefaultRubDenom]
 
+		if cur.Role == "child" && u.ID != cur.ID {
+			out = append(out, MemberRecipientView{
+				ID:            u.ID,
+				DisplayName:   u.DisplayName,
+				Relation:      u.Relation,
+				Role:          u.Role,
+				WalletAddr:    u.WalletAddr,
+				AvatarKey:     u.AvatarKey,
+				AccentColor:   u.AccentColor,
+				IBAN:          primaryIBAN,
+				IBANFormatted: FormatIBAN(primaryIBAN),
+				IBANs:         ibans,
+			})
+			continue
+		}
+
+		bals := balancesByIdx[i]
+		rub := bals[DefaultRubDenom]
+		bonus := bals[DefaultBonusDenom]
+		grandTotal += rub
+		filteredBalances := make(map[string]int64, len(activeDenoms))
+		for _, denom := range activeDenoms {
+			filteredBalances[denom] = bals[denom]
+		}
 		out = append(out, MemberWithBalances{
 			User:          u,
 			RubBalance:    rub,
@@ -279,49 +397,83 @@ func (s *Server) listMembersWithBalances(ctx context.Context) ([]MemberWithBalan
 			IBANs:         ibans,
 		})
 	}
-	return out, grandTotal, nil
+	return out, grandTotal, users, nil
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
 
-	members, grandTotal, err := s.listMembersWithBalances(ctx)
+	showCB, err := s.store.GetShowCBAccountsToParents(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "get show_cb_accounts_to_parents: "+err.Error())
+		return
+	}
+
+	members, grandTotal, allUsers, err := s.listMembersForRole(ctx, cur, showCB)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	adminAddrs, nonAdminAddrs, _ := splitUserAddrs(allUsers)
+
 	st, err := s.chain.Status(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "chain status: "+err.Error())
 		return
 	}
-	totalSupply, err := s.chain.TotalSupply(ctx, DefaultRubDenom)
+	currencies, err := s.chain.ListTokens(ctx)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "chain total supply (urub): "+err.Error())
+		writeError(w, http.StatusBadGateway, "list currencies: "+err.Error())
 		return
 	}
-	usdSupply, err := s.chain.TotalSupply(ctx, DefaultUsdDenom)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "chain total supply (uusd): "+err.Error())
-		return
+
+	var totalSupply int64
+	totalSupplyByDenom := map[string]int64{}
+	if cur.Role == "admin" {
+		totalSupply, err = s.chain.TotalSupply(ctx, DefaultRubDenom)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "chain total supply (urub): "+err.Error())
+			return
+		}
+		usdSupply, err := s.chain.TotalSupply(ctx, DefaultUsdDenom)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "chain total supply (uusd): "+err.Error())
+			return
+		}
+		eurSupply, err := s.chain.TotalSupply(ctx, DefaultEurDenom)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "chain total supply (ueur): "+err.Error())
+			return
+		}
+		bonusSupply, err := s.chain.TotalSupply(ctx, DefaultBonusDenom)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "chain total supply (ubonus): "+err.Error())
+			return
+		}
+		totalSupplyByDenom = map[string]int64{
+			DefaultRubDenom:   totalSupply,
+			DefaultUsdDenom:   usdSupply,
+			DefaultEurDenom:   eurSupply,
+			DefaultBonusDenom: bonusSupply,
+		}
+		for _, c := range currencies {
+			dn := strings.ToLower(strings.TrimSpace(c.TokenID))
+			if dn == "" || dn == "ufct" {
+				continue
+			}
+			if _, exists := totalSupplyByDenom[dn]; exists {
+				continue
+			}
+			sup, sErr := s.chain.TotalSupply(ctx, dn)
+			if sErr != nil {
+				writeError(w, http.StatusBadGateway, "chain total supply ("+dn+"): "+sErr.Error())
+				return
+			}
+			totalSupplyByDenom[dn] = sup
+		}
 	}
-	eurSupply, err := s.chain.TotalSupply(ctx, DefaultEurDenom)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "chain total supply (ueur): "+err.Error())
-		return
-	}
-	bonusSupply, err := s.chain.TotalSupply(ctx, DefaultBonusDenom)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "chain total supply (ubonus): "+err.Error())
-		return
-	}
-	totalSupplyByDenom := map[string]int64{
-		DefaultRubDenom:   totalSupply,
-		DefaultUsdDenom:   usdSupply,
-		DefaultEurDenom:   eurSupply,
-		DefaultBonusDenom: bonusSupply,
-	}
+
 	cfgView, err := s.queryContractConfig(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "contract config: "+err.Error())
@@ -332,26 +484,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "currency conversion rates: "+err.Error())
 		return
 	}
-	currencies, err := s.chain.ListTokens(ctx)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "list currencies: "+err.Error())
-		return
-	}
-	for _, c := range currencies {
-		dn := strings.ToLower(strings.TrimSpace(c.TokenID))
-		if dn == "" || dn == "ufct" {
-			continue
-		}
-		if _, exists := totalSupplyByDenom[dn]; exists {
-			continue
-		}
-		sup, sErr := s.chain.TotalSupply(ctx, dn)
-		if sErr != nil {
-			writeError(w, http.StatusBadGateway, "chain total supply ("+dn+"): "+sErr.Error())
-			return
-		}
-		totalSupplyByDenom[dn] = sup
-	}
+	currencies = sanitizeCurrenciesForRole(cur.Role, currencies)
+	cfgView, convRates = sanitizeContractConfigForRole(cur.Role, cfgView, convRates)
+
 	tasks, err := s.queryTasks(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "contract tasks: "+err.Error())
@@ -362,16 +497,14 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "contract vaults: "+err.Error())
 		return
 	}
+	vaults = filterVaultsForRole(vaults, cur, showCB, adminAddrs)
+
 	txFilter := LedgerFilter{Limit: 200}
 	if cur.Role == "child" {
 		txFilter.Addr = cur.WalletAddr
-		filteredVaults := make([]VaultWithPreview, 0, len(vaults))
-		for _, v := range vaults {
-			if v.Owner == cur.WalletAddr {
-				filteredVaults = append(filteredVaults, v)
-			}
-		}
-		vaults = filteredVaults
+	} else if cur.Role == "parent" && !showCB {
+		txFilter.RestrictToAddrs = true
+		txFilter.AllowedAddrs = nonAdminAddrs
 	}
 	txs, err := s.store.ListLedgerFiltered(ctx, txFilter)
 	if err != nil {
@@ -401,29 +534,37 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":                  cur,
-		"bank_name":             bankName,
-		"address_prefix":        s.addressPrefix(),
-		"family_timezone":       s.cfg.FamilyTimezone,
-		"grand_total_urub":      grandTotal,
-		"total_supply_urub":     totalSupply,
-		"total_supply_by_denom": totalSupplyByDenom,
-		"contract_addr":         s.boot.ContractAddr,
-		"contract_config":       cfgView,
-		"currencies":            currencies,
-		"conversion_rates":      convRates,
-		"node":                  st,
-		"members":               members,
-		"invites":               invites,
-		"categories":            cats,
-		"transactions":          txs,
-		"tasks":                 tasks,
-		"vaults":                vaults,
+		"user":                        cur,
+		"bank_name":                   bankName,
+		"address_prefix":              s.addressPrefix(),
+		"family_timezone":             s.cfg.FamilyTimezone,
+		"show_cb_accounts_to_parents": showCB,
+		"grand_total_urub":            grandTotal,
+		"total_supply_urub":           totalSupply,
+		"total_supply_by_denom":       totalSupplyByDenom,
+		"contract_addr":               s.boot.ContractAddr,
+		"contract_config":             cfgView,
+		"currencies":                  currencies,
+		"conversion_rates":            convRates,
+		"node":                        st,
+		"members":                     members,
+		"invites":                     invites,
+		"categories":                  cats,
+		"transactions":                txs,
+		"tasks":                       tasks,
+		"vaults":                      vaults,
 	})
 }
 
 func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
-	members, grandTotal, err := s.listMembersWithBalances(r.Context())
+	ctx := r.Context()
+	cur := userFromCtx(ctx)
+	showCB, err := s.store.GetShowCBAccountsToParents(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "get show_cb_accounts_to_parents: "+err.Error())
+		return
+	}
+	members, grandTotal, _, err := s.listMembersForRole(ctx, cur, showCB)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -431,6 +572,38 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"members":          members,
 		"grand_total_urub": grandTotal,
+	})
+}
+
+func (s *Server) handleGetFamilySettings(w http.ResponseWriter, r *http.Request) {
+	showCB, err := s.store.GetShowCBAccountsToParents(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"show_cb_accounts_to_parents": showCB,
+	})
+}
+
+func (s *Server) handleUpdateFamilySettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ShowCBAccountsToParents *bool `json:"show_cb_accounts_to_parents"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.ShowCBAccountsToParents == nil {
+		writeError(w, http.StatusBadRequest, "show_cb_accounts_to_parents is required")
+		return
+	}
+	if err := s.store.SetShowCBAccountsToParents(r.Context(), *req.ShowCBAccountsToParents); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"show_cb_accounts_to_parents": *req.ShowCBAccountsToParents,
 	})
 }
 
@@ -615,12 +788,13 @@ func (s *Server) handleUpdateDailyLimit(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListCurrencies(w http.ResponseWriter, r *http.Request) {
+	cur := userFromCtx(r.Context())
 	tokens, err := s.chain.ListTokens(r.Context())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "list currencies: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"currencies": tokens})
+	writeJSON(w, http.StatusOK, map[string]any{"currencies": sanitizeCurrenciesForRole(cur.Role, tokens)})
 }
 
 func (s *Server) handleCreateCurrency(w http.ResponseWriter, r *http.Request) {
@@ -1050,6 +1224,28 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 	var filterAddr, filterDenom string
 	filterDenom = denomParam
 
+	var (
+		hideAdminFromParent bool
+		adminAddrs          map[string]bool
+		nonAdminAddrs       []string
+	)
+	if cur.Role == "parent" {
+		showCB, err := s.store.GetShowCBAccountsToParents(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !showCB {
+			hideAdminFromParent = true
+			users, uErr := s.store.ListUsers(ctx)
+			if uErr != nil {
+				writeError(w, http.StatusInternalServerError, uErr.Error())
+				return
+			}
+			adminAddrs, nonAdminAddrs, _ = splitUserAddrs(users)
+		}
+	}
+
 	if rawIBAN != "" {
 		resolved, err := s.resolveFamilyIBAN(ctx, rawIBAN)
 		if err != nil {
@@ -1066,6 +1262,10 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 		}
 		if cur.Role == "child" && (resolved.WalletAddr != cur.WalletAddr || resolved.UserID != cur.ID) {
 			writeError(w, http.StatusForbidden, "ребёнку доступен просмотр выписки только по собственным счетам")
+			return
+		}
+		if hideAdminFromParent && resolved.Role == "admin" {
+			writeError(w, http.StatusForbidden, "просмотр счетов Центробанка скрыт настройками администратора")
 			return
 		}
 		if denomParam != "" && denomParam != resolved.Denom {
@@ -1097,6 +1297,10 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
+			if hideAdminFromParent && u.Role == "admin" {
+				writeError(w, http.StatusForbidden, "просмотр счетов Центробанка скрыт настройками администратора")
+				return
+			}
 			if addrParam != "" && addrParam != u.WalletAddr {
 				writeError(w, http.StatusBadRequest, "указанный адрес не совпадает с выбранным участником")
 				return
@@ -1107,6 +1311,10 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusForbidden, "ребёнку доступен просмотр операций только по своим счетам")
 				return
 			}
+			if hideAdminFromParent && adminAddrs[addrParam] {
+				writeError(w, http.StatusForbidden, "просмотр счетов Центробанка скрыт настройками администратора")
+				return
+			}
 			filterAddr = addrParam
 		}
 	}
@@ -1115,13 +1323,18 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 		filterAddr = cur.WalletAddr
 	}
 
-	entries, err := s.store.ListLedgerFiltered(ctx, LedgerFilter{
+	ledgerFilter := LedgerFilter{
 		Addr:   filterAddr,
 		Denom:  filterDenom,
 		OpKind: opKind,
 		Query:  searchQ,
 		Limit:  limit,
-	})
+	}
+	if hideAdminFromParent {
+		ledgerFilter.RestrictToAddrs = true
+		ledgerFilter.AllowedAddrs = nonAdminAddrs
+	}
+	entries, err := s.store.ListLedgerFiltered(ctx, ledgerFilter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1549,6 +1762,49 @@ func (s *Server) handleUpsertAnnotation(w http.ResponseWriter, r *http.Request) 
 		eventIdx = *req.EventIndex
 	}
 
+	if cur.Role == "child" {
+		entry, lErr := s.store.GetLedgerEntry(ctx, txHash, msgIdx, eventIdx)
+		if errors.Is(lErr, ErrNotFound) {
+			writeError(w, http.StatusForbidden, "ребёнку доступно редактирование только собственных операций")
+			return
+		}
+		if lErr != nil {
+			writeError(w, http.StatusInternalServerError, lErr.Error())
+			return
+		}
+		if entry.SenderAddr != cur.WalletAddr && entry.RecipientAddr != cur.WalletAddr {
+			writeError(w, http.StatusForbidden, "ребёнку доступно редактирование только собственных операций")
+			return
+		}
+	} else if cur.Role == "parent" {
+		showCB, sErr := s.store.GetShowCBAccountsToParents(ctx)
+		if sErr != nil {
+			writeError(w, http.StatusInternalServerError, sErr.Error())
+			return
+		}
+		if !showCB {
+			entry, lErr := s.store.GetLedgerEntry(ctx, txHash, msgIdx, eventIdx)
+			if errors.Is(lErr, ErrNotFound) {
+				writeError(w, http.StatusForbidden, "операция недоступна при скрытых счетах Центробанка")
+				return
+			}
+			if lErr != nil {
+				writeError(w, http.StatusInternalServerError, lErr.Error())
+				return
+			}
+			users, uErr := s.store.ListUsers(ctx)
+			if uErr != nil {
+				writeError(w, http.StatusInternalServerError, uErr.Error())
+				return
+			}
+			_, _, nonAdminSet := splitUserAddrs(users)
+			if !nonAdminSet[entry.SenderAddr] && !nonAdminSet[entry.RecipientAddr] {
+				writeError(w, http.StatusForbidden, "операция Центробанка скрыта настройками администратора")
+				return
+			}
+		}
+	}
+
 	ann, err := s.store.UpsertAnnotationEvent(ctx, txHash, msgIdx, eventIdx, req.CategoryID, req.Comment, req.TagsJSON, cur.WalletAddr, req.ExpectedVersion)
 	if errors.Is(err, ErrVersionConflict) {
 		writeJSON(w, http.StatusConflict, map[string]any{
@@ -1607,6 +1863,16 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 	slice := r.URL.Query().Get("slice")
 	memberID := r.URL.Query().Get("member_id")
 
+	includeAdmin := true
+	if cur.Role == "parent" {
+		showCB, err := s.store.GetShowCBAccountsToParents(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		includeAdmin = showCB
+	}
+
 	targetAddr := cur.WalletAddr
 	if slice == "relative" && memberID != "" {
 		u, err := s.store.GetUserByID(ctx, memberID)
@@ -1618,9 +1884,13 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		if !includeAdmin && u.Role == "admin" {
+			writeError(w, http.StatusForbidden, "отчёты по счетам Центробанка скрыты настройками администратора")
+			return
+		}
 		targetAddr = u.WalletAddr
 	}
-	rep, err := s.store.BuildReport(ctx, period, slice, targetAddr, time.Now().UTC(), s.cfg.Location())
+	rep, err := s.store.BuildReportForRole(ctx, period, slice, targetAddr, includeAdmin, time.Now().UTC(), s.cfg.Location())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -2195,15 +2465,24 @@ func (s *Server) handleListVaults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if cur.Role == "child" {
-		filtered := make([]VaultWithPreview, 0, len(vaults))
-		for _, v := range vaults {
-			if v.Owner == cur.WalletAddr {
-				filtered = append(filtered, v)
-			}
+	showCB := true
+	var adminAddrs map[string]bool
+	if cur.Role == "parent" {
+		showCB, err = s.store.GetShowCBAccountsToParents(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
-		vaults = filtered
+		if !showCB {
+			users, uErr := s.store.ListUsers(ctx)
+			if uErr != nil {
+				writeError(w, http.StatusInternalServerError, uErr.Error())
+				return
+			}
+			adminAddrs, _, _ = splitUserAddrs(users)
+		}
 	}
+	vaults = filterVaultsForRole(vaults, cur, showCB, adminAddrs)
 	writeJSON(w, http.StatusOK, map[string]any{"vaults": vaults})
 }
 

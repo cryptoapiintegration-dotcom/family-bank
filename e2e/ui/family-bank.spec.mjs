@@ -358,8 +358,18 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
     await expect(page.getByTestId('tx-list')).toContainText('Семейный бюджет Марии');
     await captureStep(page, '14-transactions-filtered.png', externalRequests);
 
+    // Verify admin CB visibility toggle is OFF by default in #treasury (desktop 1440x920 and mobile 400x850)
+    await page.getByTestId('nav-treasury').click();
+    await expect(page.getByTestId('toggle-show-cb-accounts')).toBeVisible();
+    await expect(page.getByTestId('toggle-show-cb-accounts')).not.toBeChecked();
+    await captureStep(page, '15a-admin-cb-toggle-off.png', externalRequests);
+    await page.setViewportSize({ width: 400, height: 850 });
+    await expect(page.getByTestId('toggle-show-cb-accounts')).toBeVisible();
+    await captureStep(page, '15a-mobile-admin-cb-toggle-off.png', externalRequests);
+    await page.setViewportSize({ width: 1440, height: 920 });
+
     // -------------------------------------------------------------------------
-    // Scenario 9: Parent role ("Мой кошелёк") — Maria
+    // Scenario 9: Parent role ("Мой кошелёк") — Maria (default: CB accounts hidden)
     // -------------------------------------------------------------------------
     const parentCtx = await browser.newContext({ viewport: { width: 1440, height: 920 } });
     const parentPage = await parentCtx.newPage();
@@ -376,9 +386,17 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
       await expect(parentPage.getByTestId('parent-family-overview')).toBeVisible();
       await expect(parentPage.getByTestId('nav-treasury')).toBeHidden();
       await expect(parentPage.getByTestId('dashboard-treasury-panel')).toHaveCount(0);
+      // By default (show_cb_accounts_to_parents = false), admin card is hidden from parent overview
+      await expect(parentPage.getByTestId(`member-card-${adminId}`)).toHaveCount(0);
       await captureStep(parentPage, '15-role-parent-wallet.png', externalRequests);
 
-      // Click Maria's own RUB account -> statement (without account-action-mint)
+      // Direct navigation to admin's account statement must render role-forbidden-card
+      await parentPage.goto(`${BASE_URL}/#account/${adminId}/urub`, { waitUntil: 'networkidle' });
+      await expect(parentPage.getByTestId('role-forbidden-card')).toBeVisible();
+      await captureStep(parentPage, '15b-parent-admin-account-forbidden.png', externalRequests);
+
+      // Back to dashboard and click Maria's own RUB account -> statement (without account-action-mint)
+      await parentPage.getByTestId('nav-dashboard').click();
       await parentPage.locator('[data-own-account="urub"]').click();
       await expect(parentPage.getByTestId('account-statement-screen')).toBeVisible();
       await expect(parentPage.getByTestId('account-balance')).toContainText('10 000.00 ₽');
@@ -386,6 +404,8 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
       await expect(parentPage.getByTestId('account-action-transfer')).toBeVisible();
       await expect(parentPage.getByTestId('account-action-expense')).toBeVisible();
       await expect(parentPage.getByTestId('account-tx-list')).toContainText('Семейный бюджет Марии');
+      // Shared transfer from admin must still show counterparty display name
+      await expect(parentPage.getByTestId('account-tx-list')).toContainText('Алексей');
 
       // Back to dashboard and click child's bonus account from family overview
       await parentPage.getByTestId('account-back-btn').click();
@@ -398,6 +418,57 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
       await expect(parentPage.getByTestId('account-owner-name')).toContainText('Дима');
       await expect(parentPage.getByTestId('account-currency-badge')).toContainText('BONUS');
       await expect(parentPage.getByTestId('account-balance')).toContainText('30 ★');
+
+      // Admin enables show_cb_accounts_to_parents = true -> parent sees CB accounts via sidebar navigation
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/family/settings') && r.request().method() === 'PUT' && r.status() === 200),
+        page.getByTestId('toggle-show-cb-accounts').check(),
+      ]);
+      await expect(page.getByTestId('toggle-show-cb-accounts')).toBeChecked();
+      await captureStep(page, '15c-admin-cb-toggle-on.png', externalRequests);
+
+      await parentPage.getByTestId('nav-dashboard').click();
+      await expect(parentPage.getByTestId('parent-family-overview')).toBeVisible();
+      await expect(parentPage.getByTestId(`member-card-${adminId}`)).toBeVisible();
+      await captureStep(parentPage, '15d-parent-wallet-cb-visible.png', externalRequests);
+
+      await parentPage.getByTestId(`account-card-${adminId}-urub`).click();
+      await expect(parentPage.getByTestId('account-statement-screen')).toBeVisible();
+      await expect(parentPage.getByTestId('account-owner-name')).toContainText('Алексей');
+      await captureStep(parentPage, '15e-parent-admin-statement-visible.png', externalRequests);
+
+      // Select admin in #transactions and #reports filters while CB is visible
+      await parentPage.getByTestId('nav-transactions').click();
+      await parentPage.getByTestId('tx-member-filter').selectOption(adminId);
+      await expect(parentPage.getByTestId('tx-member-filter')).toHaveValue(adminId);
+      await parentPage.getByTestId('nav-reports').click();
+      await parentPage.locator('[data-action="rep-slice"][data-slice="relative"]').click();
+      await parentPage.locator(`[data-action="rep-member"][data-member-id="${adminId}"]`).click();
+
+      // Admin disables show_cb_accounts_to_parents = false -> sidebar navigation immediately hides CB and resets filters without 403
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/family/settings') && r.request().method() === 'PUT' && r.status() === 200),
+        page.getByTestId('toggle-show-cb-accounts').uncheck(),
+      ]);
+      await expect(page.getByTestId('toggle-show-cb-accounts')).not.toBeChecked();
+
+      await parentPage.getByTestId('nav-dashboard').click();
+      await expect(parentPage.getByTestId('parent-family-overview')).toBeVisible();
+      await expect(parentPage.getByTestId(`member-card-${adminId}`)).toHaveCount(0);
+
+      const txNavResPromise = parentPage.waitForResponse((r) => r.url().includes('/api/v1/dashboard') && r.status() === 200);
+      await parentPage.getByTestId('nav-transactions').click();
+      await txNavResPromise;
+      await expect(parentPage.getByTestId('tx-member-filter')).toHaveValue('');
+
+      const repNavResPromise = parentPage.waitForResponse((r) => r.url().includes('/api/v1/reports'));
+      await parentPage.getByTestId('nav-reports').click();
+      const repNavRes = await repNavResPromise;
+      expect(repNavRes.status()).toBe(200);
+      await expect(parentPage.locator(`[data-action="rep-member"][data-member-id="${adminId}"]`)).toHaveCount(0);
+
+      await parentPage.goto(`${BASE_URL}/#account/${adminId}/urub`, { waitUntil: 'networkidle' });
+      await expect(parentPage.getByTestId('role-forbidden-card')).toBeVisible();
     } finally {
       await parentCtx.close();
     }
@@ -427,6 +498,11 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
       await expect(dimaPage.getByTestId('nav-reports')).toBeHidden();
       await expect(dimaPage.getByTestId('family-grand-total')).toHaveCount(0);
       await captureStep(dimaPage, '16-role-child-wallet.png', externalRequests);
+
+      // Direct navigation to foreign account renders role-forbidden-card
+      await dimaPage.goto(`${BASE_URL}/#account/${adminId}/urub`, { waitUntil: 'networkidle' });
+      await expect(dimaPage.getByTestId('role-forbidden-card')).toBeVisible();
+      await dimaPage.getByTestId('nav-dashboard').click();
 
       // Child clicks own RUB account -> statement
       await dimaPage.locator('[data-own-account="urub"]').click();
