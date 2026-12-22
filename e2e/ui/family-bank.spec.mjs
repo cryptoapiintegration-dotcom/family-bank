@@ -419,7 +419,7 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
       await expect(parentPage.getByTestId('account-currency-badge')).toContainText('BONUS');
       await expect(parentPage.getByTestId('account-balance')).toContainText('30 ★');
 
-      // Admin enables show_cb_accounts_to_parents = true -> parent immediately sees CB accounts & statement
+      // Admin enables show_cb_accounts_to_parents = true -> parent sees CB accounts via sidebar navigation
       await Promise.all([
         page.waitForResponse((r) => r.url().includes('/api/v1/family/settings') && r.request().method() === 'PUT' && r.status() === 200),
         page.getByTestId('toggle-show-cb-accounts').check(),
@@ -427,7 +427,7 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
       await expect(page.getByTestId('toggle-show-cb-accounts')).toBeChecked();
       await captureStep(page, '15c-admin-cb-toggle-on.png', externalRequests);
 
-      await parentPage.goto(`${BASE_URL}/#dashboard`, { waitUntil: 'networkidle' });
+      await parentPage.getByTestId('nav-dashboard').click();
       await expect(parentPage.getByTestId('parent-family-overview')).toBeVisible();
       await expect(parentPage.getByTestId(`member-card-${adminId}`)).toBeVisible();
       await captureStep(parentPage, '15d-parent-wallet-cb-visible.png', externalRequests);
@@ -437,15 +437,36 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
       await expect(parentPage.getByTestId('account-owner-name')).toContainText('Алексей');
       await captureStep(parentPage, '15e-parent-admin-statement-visible.png', externalRequests);
 
-      // Admin disables show_cb_accounts_to_parents = false -> CB accounts hidden again & 403 on statement
+      // Select admin in #transactions and #reports filters while CB is visible
+      await parentPage.getByTestId('nav-transactions').click();
+      await parentPage.getByTestId('tx-member-filter').selectOption(adminId);
+      await expect(parentPage.getByTestId('tx-member-filter')).toHaveValue(adminId);
+      await parentPage.getByTestId('nav-reports').click();
+      await parentPage.locator('[data-action="rep-slice"][data-slice="relative"]').click();
+      await parentPage.locator(`[data-action="rep-member"][data-member-id="${adminId}"]`).click();
+
+      // Admin disables show_cb_accounts_to_parents = false -> sidebar navigation immediately hides CB and resets filters without 403
       await Promise.all([
         page.waitForResponse((r) => r.url().includes('/api/v1/family/settings') && r.request().method() === 'PUT' && r.status() === 200),
         page.getByTestId('toggle-show-cb-accounts').uncheck(),
       ]);
       await expect(page.getByTestId('toggle-show-cb-accounts')).not.toBeChecked();
 
-      await parentPage.goto(`${BASE_URL}/#dashboard`, { waitUntil: 'networkidle' });
+      await parentPage.getByTestId('nav-dashboard').click();
+      await expect(parentPage.getByTestId('parent-family-overview')).toBeVisible();
       await expect(parentPage.getByTestId(`member-card-${adminId}`)).toHaveCount(0);
+
+      const txNavResPromise = parentPage.waitForResponse((r) => r.url().includes('/api/v1/dashboard') && r.status() === 200);
+      await parentPage.getByTestId('nav-transactions').click();
+      await txNavResPromise;
+      await expect(parentPage.getByTestId('tx-member-filter')).toHaveValue('');
+
+      const repNavResPromise = parentPage.waitForResponse((r) => r.url().includes('/api/v1/reports'));
+      await parentPage.getByTestId('nav-reports').click();
+      const repNavRes = await repNavResPromise;
+      expect(repNavRes.status()).toBe(200);
+      await expect(parentPage.locator(`[data-action="rep-member"][data-member-id="${adminId}"]`)).toHaveCount(0);
+
       await parentPage.goto(`${BASE_URL}/#account/${adminId}/urub`, { waitUntil: 'networkidle' });
       await expect(parentPage.getByTestId('role-forbidden-card')).toBeVisible();
     } finally {

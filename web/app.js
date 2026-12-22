@@ -772,7 +772,7 @@
       const h = (window.location.hash || '').replace(/^#/, '');
       if (SCREEN_META[h] && h !== 'account' && state.screen !== h) {
         state.screen = h;
-        if (h === 'dashboard' || h === 'family') {
+        if (h === 'dashboard' || h === 'family' || h === 'piggy') {
           await refreshDashboard();
         } else if (h === 'reports' && state.dashboard.user.role !== 'child') {
           await refreshDashboard();
@@ -4069,9 +4069,12 @@
     if (!SCREEN_META[screen]) return;
     state.screen = screen;
     window.location.hash = `#${screen}`;
-    if (screen === 'reports' && state.dashboard?.user?.role !== 'child') {
-      await loadReport();
+    if (screen === 'dashboard' || screen === 'family' || screen === 'piggy') {
+      await refreshDashboard();
+    } else if (screen === 'reports' && state.dashboard?.user?.role !== 'child') {
+      await refreshDashboard();
     } else if (screen === 'transactions') {
+      await refreshDashboard();
       await loadFilteredTxs();
     }
     renderChrome();
