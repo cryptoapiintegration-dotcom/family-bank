@@ -70,7 +70,7 @@ func newPayErr(code, msg string) *PayURLError {
 type ParsedPayURL struct {
 	Version       string       `json:"version"`
 	To            string       `json:"to"`
-	RecipientType string       `json:"recipient_type"` // "bech32" or "iban"
+	RecipientType string       `json:"recipient_type"` // "bech32", "hex", or "iban"
 	IBANTag       string       `json:"iban_tag,omitempty"`
 	Currency      CurrencyMeta `json:"currency"`
 	HasAmount     bool         `json:"has_amount"`
@@ -327,12 +327,18 @@ func ParsePaymentURLWithPrefix(rawInput, prefix string) (*ParsedPayURL, *PayURLE
 	if ValidateBech32AddressForPrefix(rawTo, prefix) {
 		recipientType = "bech32"
 		cleanTo = rawTo
+	} else if strings.HasPrefix(rawTo, "0x") || strings.HasPrefix(rawTo, "0X") {
+		if err := appparams.ValidateEIP55(rawTo); err != nil {
+			return nil, newPayErr("invalid_recipient", fmt.Sprintf("некорректный 0x-адрес получателя (требуется строгий формат EIP-55): %v", err))
+		}
+		recipientType = "hex"
+		cleanTo = rawTo
 	} else if iban, tag, ok := ValidateFamilyIBAN(rawTo); ok {
 		recipientType = "iban"
 		cleanTo = iban
 		ibanTag = tag
 	} else {
-		return nil, newPayErr("invalid_recipient", fmt.Sprintf("некорректный получатель: ожидается Bech32-адрес %s1... или валидный семейный IBAN (FB...)", prefix))
+		return nil, newPayErr("invalid_recipient", fmt.Sprintf("некорректный получатель: ожидается 0x-адрес (EIP-55), Bech32-адрес %s1... или валидный семейный IBAN (FB...)", prefix))
 	}
 
 	var cur CurrencyMeta

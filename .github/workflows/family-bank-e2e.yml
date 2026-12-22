@@ -60,10 +60,13 @@ jobs:
           bash -n docker/entrypoint.sh scripts/backup.sh scripts/restore.sh scripts/test-e2e.sh scripts/test-prefix-e2e.sh contracts/family-core/build.sh
           node --check web/app.js
           node --check web/qr-codec.js
+          node --check e2e/docker/explorer/app.js
           node --check scripts/capture-screenshots.mjs
           node --check scripts/test-tasks-ui.mjs
           node --check scripts/test-iban-ui.mjs
           node --check scripts/test-qr-ui-e2e.mjs
+          node --check scripts/test-explorer-ui.mjs
+          node e2e/docker/explorer/address.test.mjs
           docker compose config --quiet
 
       - name: Set up Docker Buildx
@@ -184,6 +187,12 @@ jobs:
           BASE_URL: "http://127.0.0.1:18080"
           SCREENSHOT_DIR: "out-ui-screenshots"
         run: npx playwright test
+
+      - name: Run Playwright E2E for local explorer (0x EIP-55 & Bech32 against live firmachain REST)
+        env:
+          REST_URL: "http://127.0.0.1:11317"
+          SCREENSHOT_DIR: "out-ui-screenshots"
+        run: node scripts/test-explorer-ui.mjs
 
       - name: Dump stack logs on failure
         if: failure()

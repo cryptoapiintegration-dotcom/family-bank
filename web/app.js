@@ -573,6 +573,21 @@
     return `${addr.slice(0, 11)}…${addr.slice(-6)}`;
   }
 
+  function resolveWalletHex(bech32Addr, explicitHex) {
+    if (explicitHex) return explicitHex;
+    if (!bech32Addr) return '';
+    if (/^0x[0-9a-fA-F]{40}$/.test(bech32Addr)) return bech32Addr;
+    if (window.FamilyBankQR && typeof window.FamilyBankQR.bech32ToEip55 === 'function') {
+      return window.FamilyBankQR.bech32ToEip55(bech32Addr) || '';
+    }
+    return '';
+  }
+
+  function primaryAddrDisplay(bech32Addr, explicitHex) {
+    const hex = resolveWalletHex(bech32Addr, explicitHex);
+    return hex ? shortAddr(hex) : shortAddr(bech32Addr);
+  }
+
   function formatDateTime(tsSec) {
     if (!tsSec) return '—';
     const d = new Date(Number(tsSec) * 1000);
@@ -1247,7 +1262,19 @@
     const roleEl = document.getElementById('session-user-role');
     roleEl.textContent = roleLabel(u.role);
     roleEl.className = `session-role-tag ${u.role}`;
-    document.getElementById('session-wallet-addr').textContent = shortAddr(u.wallet_addr);
+    const activeHex = resolveWalletHex(u.wallet_addr, u.wallet_addr_hex);
+    const sessionAddrEl = document.getElementById('session-wallet-addr');
+    if (sessionAddrEl) {
+      sessionAddrEl.textContent = activeHex ? shortAddr(activeHex) : shortAddr(u.wallet_addr);
+      sessionAddrEl.title = activeHex ? `Скопировать 0x-адрес (EIP-55): ${activeHex}` : `Скопировать кошелёк: ${u.wallet_addr || ''}`;
+      sessionAddrEl.dataset.fullAddr = activeHex || u.wallet_addr || '';
+    }
+    const sessionB32El = document.getElementById('session-wallet-bech32');
+    if (sessionB32El) {
+      sessionB32El.textContent = shortAddr(u.wallet_addr);
+      sessionB32El.title = `Скопировать Bech32-адрес: ${u.wallet_addr || ''}`;
+      sessionB32El.dataset.fullAddr = u.wallet_addr || '';
+    }
 
     if (d.node) {
       document.getElementById('node-block-height').textContent = `#${d.node.latest_block_height || 0}`;
@@ -1453,13 +1480,27 @@
     const denoms = getMemberAccountDenoms(m, m.role === 'child');
     const isSelf = m.id === currentUser.id;
     const emitCardTestId = includeAccountTestIds && !isSelf;
+    const memberHex = resolveWalletHex(m.wallet_addr, m.wallet_addr_hex);
     return `
       <div class="member-card ${isSelf ? 'active-profile' : ''}" data-testid="member-card-${esc(m.id)}">
         <div class="member-top">
           <span class="avatar-lg" style="background:${esc(m.accent_color || '#2563eb')};">${esc(m.avatar_key || 'СБ')}</span>
           <div style="min-width:0;">
             <div class="member-name">${esc(m.display_name)} <span class="member-role-pill ${esc(m.role)}">${roleLabel(m.role)}</span></div>
-            <div class="member-sub mono">${esc(shortAddr(m.wallet_addr))}</div>
+            <div class="addr-dual-box">
+              ${
+                memberHex
+                  ? `<div class="addr-dual-row">
+                       <span class="member-sub mono" data-testid="member-card-hex-${esc(m.id)}" title="${esc(memberHex)}">${esc(shortAddr(memberHex))}</span>
+                       <button type="button" class="btn btn-ghost btn-xs" data-action="copy-addr" data-addr="${esc(memberHex)}" title="Копировать 0x (EIP-55)">0x</button>
+                     </div>`
+                  : ''
+              }
+              <div class="addr-dual-row">
+                <span class="member-sub mono" style="font-size:11px;opacity:0.8;" title="${esc(m.wallet_addr)}">${esc(shortAddr(m.wallet_addr))}</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="copy-addr" data-addr="${esc(m.wallet_addr)}" title="Копировать Bech32">Bech32</button>
+              </div>
+            </div>
           </div>
         </div>
         <div class="member-balance-label">Текущий баланс</div>
@@ -1569,7 +1610,8 @@
               }
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;border:1px solid rgba(255,255,255,0.32);" data-action="open-qr-receive" data-testid="member-qr-receive-${esc(me.id)}">Показать мой QR</button>
-                <button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.22);" data-action="copy-addr" data-addr="${esc(u.wallet_addr)}">Мой адрес ${esc(shortAddr(u.wallet_addr))}</button>
+                <button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.22);" data-action="copy-addr" data-addr="${esc(resolveWalletHex(u.wallet_addr, u.wallet_addr_hex) || u.wallet_addr)}">Мой 0x: ${esc(primaryAddrDisplay(u.wallet_addr, u.wallet_addr_hex))}</button>
+                <button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.18);" data-action="copy-addr" data-addr="${esc(u.wallet_addr)}">Bech32: ${esc(shortAddr(u.wallet_addr))}</button>
               </div>
             </div>
 
@@ -1727,7 +1769,7 @@
       <div data-testid="admin-wallet-view">
         <div class="role-banner admin-mode">
           <span class="role-banner-badge">${roleLabel(u.role)}</span>
-          <span class="role-banner-text">Активный кошелёк: <strong class="mono">${esc(shortAddr(u.wallet_addr))}</strong>${me.iban_formatted ? ` • IBAN: <strong class="mono" data-testid="active-profile-iban">${esc(me.iban_formatted)}</strong> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-iban" data-iban="${esc(me.iban_formatted)}" data-testid="copy-active-iban">Копировать IBAN</button>` : ''} • Ваш баланс: <strong class="num">${formatUrub(me.rub_balance_urub)}</strong></span>
+          <span class="role-banner-text">Активный кошелёк: <strong class="mono" data-testid="active-profile-hex">${esc(primaryAddrDisplay(u.wallet_addr, u.wallet_addr_hex))}</strong> <span class="mono" style="font-size:11.5px;opacity:0.8;">(${esc(shortAddr(u.wallet_addr))})</span>${me.iban_formatted ? ` • IBAN: <strong class="mono" data-testid="active-profile-iban">${esc(me.iban_formatted)}</strong> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-iban" data-iban="${esc(me.iban_formatted)}" data-testid="copy-active-iban">Копировать IBAN</button>` : ''} • Ваш баланс: <strong class="num">${formatUrub(me.rub_balance_urub)}</strong></span>
         </div>
 
         ${cbPanel}
@@ -1888,10 +1930,20 @@
                 </div>
               </div>
               <div class="statement-req-box">
-                <div class="statement-req-label">Кошелёк FirmaChain</div>
-                <div class="statement-req-val-row">
-                  <span class="statement-req-code mono" data-testid="account-wallet-addr">${esc(shortAddr(member.wallet_addr))}</span>
-                  <button type="button" class="btn btn-ghost btn-xs" data-action="copy-addr" data-addr="${esc(member.wallet_addr)}">Копировать</button>
+                <div class="statement-req-label">Кошелёк (0x EIP-55 и Bech32)</div>
+                <div class="addr-dual-box">
+                  ${
+                    resolveWalletHex(member.wallet_addr, member.wallet_addr_hex)
+                      ? `<div class="statement-req-val-row">
+                           <span class="statement-req-code mono" data-testid="account-wallet-hex" title="${esc(resolveWalletHex(member.wallet_addr, member.wallet_addr_hex))}">${esc(shortAddr(resolveWalletHex(member.wallet_addr, member.wallet_addr_hex)))}</span>
+                           <button type="button" class="btn btn-outline btn-xs" data-action="copy-addr" data-addr="${esc(resolveWalletHex(member.wallet_addr, member.wallet_addr_hex))}" data-testid="account-copy-hex-btn">Копировать 0x</button>
+                         </div>`
+                      : ''
+                  }
+                  <div class="statement-req-val-row">
+                    <span class="statement-req-code mono" style="font-size:11.5px;color:var(--text-muted);" data-testid="account-wallet-addr" title="${esc(member.wallet_addr)}">${esc(shortAddr(member.wallet_addr))}</span>
+                    <button type="button" class="btn btn-ghost btn-xs" data-action="copy-addr" data-addr="${esc(member.wallet_addr)}" data-testid="account-copy-bech32-btn">Копировать Bech32</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2263,9 +2315,19 @@
                 </div>
               </div>
               <div class="family-accounts-col">
-                <div class="addr-box">
-                  <span class="addr-text mono" data-testid="member-address-${esc(m.id)}">${esc(shortAddr(m.wallet_addr))}</span>
-                  <button type="button" class="btn btn-ghost btn-sm" data-action="copy-addr" data-addr="${esc(m.wallet_addr)}" data-testid="copy-addr-${esc(m.id)}">Копировать</button>
+                <div class="addr-dual-box">
+                  ${
+                    resolveWalletHex(m.wallet_addr, m.wallet_addr_hex)
+                      ? `<div class="addr-box">
+                           <span class="addr-text mono" data-testid="member-address-hex-${esc(m.id)}" title="${esc(resolveWalletHex(m.wallet_addr, m.wallet_addr_hex))}">${esc(shortAddr(resolveWalletHex(m.wallet_addr, m.wallet_addr_hex)))}</span>
+                           <button type="button" class="btn btn-outline btn-xs" data-action="copy-addr" data-addr="${esc(resolveWalletHex(m.wallet_addr, m.wallet_addr_hex))}" data-testid="copy-addr-hex-${esc(m.id)}">Копировать 0x</button>
+                         </div>`
+                      : ''
+                  }
+                  <div class="addr-box">
+                    <span class="addr-text mono" style="font-size:11.5px;color:var(--text-muted);" data-testid="member-address-${esc(m.id)}" title="${esc(m.wallet_addr)}">${esc(shortAddr(m.wallet_addr))}</span>
+                    <button type="button" class="btn btn-ghost btn-sm" data-action="copy-addr" data-addr="${esc(m.wallet_addr)}" data-testid="copy-addr-${esc(m.id)}">Копировать Bech32</button>
+                  </div>
                 </div>
                 <div class="iban-inline-box">
                   <div class="iban-box-head">
@@ -2417,6 +2479,8 @@
       amtClass = isOut ? 'expense' : tx.op_kind === 'emission' || tx.op_kind === 'currency_create' || tx.op_kind === 'bonus_reward' || tx.op_kind === 'task_reward' ? 'mint' : 'transfer';
     }
 
+    const senderHex = resolveWalletHex(tx.sender_addr, tx.sender_addr_hex);
+    const recHex = resolveWalletHex(tx.recipient_addr, tx.recipient_addr_hex);
     const recLabel = rec
       ? rec.display_name
       : tx.recipient_name
@@ -2425,6 +2489,8 @@
       ? 'Внешняя трата'
       : tx.recipient_addr === 'burned'
       ? 'Сжигание токенов'
+      : recHex
+      ? shortAddr(recHex)
       : shortAddr(tx.recipient_addr);
     const senderLabel = sender
       ? sender.display_name
@@ -2432,7 +2498,15 @@
       ? tx.sender_name
       : tx.sender_addr === 'treasury'
       ? 'Центробанк (Казна)'
+      : senderHex
+      ? shortAddr(senderHex)
       : shortAddr(tx.sender_addr);
+    const txAddrHint = [
+      senderHex ? `${shortAddr(senderHex)} (${shortAddr(tx.sender_addr)})` : '',
+      recHex ? `${shortAddr(recHex)} (${shortAddr(tx.recipient_addr)})` : '',
+    ]
+      .filter(Boolean)
+      .join(' → ');
     const kindLabel = opKindLabel(tx.op_kind);
     const memoText = String(tx.onchain_memo || '').trim();
     const titleText = !memoText
@@ -2453,6 +2527,7 @@
             ${esc(senderLabel)} → ${esc(recLabel)}
             • Блок #${tx.height} • ${formatDateTime(tx.block_time_utc)}
           </div>
+          ${txAddrHint ? `<div class="tx-addr-sub mono">${esc(txAddrHint)}</div>` : ''}
         </div>
 
         <div>
@@ -2523,7 +2598,9 @@
             (t.onchain_memo || '').toLowerCase().includes(q) ||
             (t.tx_hash || '').toLowerCase().includes(q) ||
             (t.sender_addr || '').toLowerCase().includes(q) ||
-            (t.recipient_addr || '').toLowerCase().includes(q)
+            (t.recipient_addr || '').toLowerCase().includes(q) ||
+            (t.sender_addr_hex || resolveWalletHex(t.sender_addr, '')).toLowerCase().includes(q) ||
+            (t.recipient_addr_hex || resolveWalletHex(t.recipient_addr, '')).toLowerCase().includes(q)
         );
       }
     }
@@ -2538,7 +2615,7 @@
 
     return `
       <div class="filters-bar">
-        <input class="filter-control filter-search" id="tx-search-input" data-testid="tx-search-input" placeholder="Поиск по комментарию, адресу или tx hash..." value="${esc(state.txSearch)}" />
+        <input class="filter-control filter-search" id="tx-search-input" data-testid="tx-search-input" placeholder="Поиск по комментарию, 0x / Bech32 адресу или tx hash..." value="${esc(state.txSearch)}" />
         ${
           !isChild
             ? `<select class="filter-control" id="tx-member-filter" data-testid="tx-member-filter">
@@ -3266,7 +3343,12 @@
           await loadFilteredTxs();
           renderScreen();
         } else if (action === 'copy-active-address') {
-          if (state.dashboard?.user?.wallet_addr) await copyText(state.dashboard.user.wallet_addr);
+          const u = state.dashboard?.user;
+          const hex = u ? resolveWalletHex(u.wallet_addr, u.wallet_addr_hex) : '';
+          if (hex) await copyText(hex, '0x-адрес (EIP-55) скопирован');
+          else if (u?.wallet_addr) await copyText(u.wallet_addr);
+        } else if (action === 'copy-active-bech32') {
+          if (state.dashboard?.user?.wallet_addr) await copyText(state.dashboard.user.wallet_addr, 'Bech32-адрес скопирован');
         } else if (action === 'copy-addr') {
           await copyText(btn.dataset.addr);
         } else if (action === 'copy-invite-link') {
@@ -3681,12 +3763,39 @@
           renderChrome();
           renderScreen();
         } else if (form.id === 'form-transfer') {
-          const ibanRaw = String(fd.get('to_iban') || '').trim();
+          const rawTarget = String(fd.get('to_iban') || '').trim();
           const toUserId = String(fd.get('to_user_id') || '').trim();
           let denom = String(fd.get('denom') || 'urub');
           let amt = 0;
-          if (ibanRaw) {
-            const v = validateIban(ibanRaw);
+          const qr = window.FamilyBankQR;
+          const prefix = getAddressPrefix();
+          const isHexInput = /^0[xX]/.test(rawTarget);
+          const isBech32Input = rawTarget.toLowerCase().startsWith(`${prefix}1`);
+          if (rawTarget && (isHexInput || isBech32Input)) {
+            if (isHexInput && (!qr || !qr.isValidEip55Address(rawTarget))) {
+              setTransferIbanFeedback({ error: 'Некорректный 0x-адрес (проверьте регистр контрольной суммы EIP-55)', resolved: null, disableSubmit: true });
+              return;
+            }
+            if (isBech32Input && (!qr || !qr.isValidBech32Address(rawTarget, prefix))) {
+              setTransferIbanFeedback({ error: `Некорректный Bech32-адрес ${prefix}1...`, resolved: null, disableSubmit: true });
+              return;
+            }
+            amt = parseAmountForDenom(fd.get('amount'), denom);
+            if (!amt || amt <= 0) {
+              throw new Error(currencyMeta(denom).decimals === 0 ? 'Введите целое число бонусов больше 0' : 'Введите корректную сумму');
+            }
+            await api('/api/v1/txs/transfer', {
+              method: 'POST',
+              body: {
+                to_addr: rawTarget,
+                denom,
+                amount: amt,
+                amount_raw: amt,
+                comment: fd.get('comment') || '',
+              },
+            });
+          } else if (rawTarget) {
+            const v = validateIban(rawTarget);
             if (!v.valid) {
               setTransferIbanFeedback({ error: v.error, resolved: null, disableSubmit: true });
               return;
@@ -3712,7 +3821,7 @@
               },
             });
           } else {
-            if (!toUserId) throw new Error('Выберите получателя или введите IBAN');
+            if (!toUserId) throw new Error('Выберите получателя или введите IBAN / 0x / Bech32');
             amt = parseCurrencyAmount(fd.get('amount'), denom);
             if (!amt || amt <= 0) throw new Error('Введите корректную сумму');
             await api('/api/v1/txs/transfer', {
@@ -4129,9 +4238,15 @@
     }
     if (resEl) {
       if (resolved) {
-        const meta = currencyMeta(resolved.denom);
-        resEl.textContent = `${resolved.display_name} • Счёт ${meta.code} (${meta.symbol})`;
-        resEl.hidden = false;
+        if (resolved._kind === 'address') {
+          const who = resolved.is_family_member && resolved.display_name ? `${resolved.display_name} (${roleLabel(resolved.role)})` : 'Внешний кошелёк';
+          resEl.textContent = `${who} • ${shortAddr(resolved.wallet_addr_hex)} ↔ ${shortAddr(resolved.wallet_addr)}`;
+          resEl.hidden = false;
+        } else {
+          const meta = currencyMeta(resolved.denom);
+          resEl.textContent = `${resolved.display_name} • Счёт ${meta.code} (${meta.symbol})`;
+          resEl.hidden = false;
+        }
       } else {
         resEl.textContent = '';
         resEl.hidden = true;
@@ -4210,7 +4325,69 @@
     }
   }
 
+  async function resolveTransferAddressAsync(rawAddr) {
+    const seq = ++state.transferResolveSeq;
+    try {
+      const res = await api(`/api/v1/address/resolve?address=${encodeURIComponent(rawAddr)}`);
+      if (seq !== state.transferResolveSeq) return;
+      const isSelf = res.wallet_addr && state.dashboard?.user?.wallet_addr && res.wallet_addr.toLowerCase() === state.dashboard.user.wallet_addr.toLowerCase();
+      const resolved = { ...res, _kind: 'address' };
+      state.transferResolved = resolved;
+      const sel = document.querySelector('[data-testid="transfer-to-select"]');
+      if (sel) {
+        sel.value = res.is_family_member && res.user_id && Array.from(sel.options).some((o) => o.value === res.user_id) ? res.user_id : '';
+      }
+      if (isSelf) {
+        setTransferIbanFeedback({ error: 'Нельзя перевести средства на собственный счёт', resolved, disableSubmit: true });
+        return;
+      }
+      setTransferIbanFeedback({ error: '', resolved, disableSubmit: false });
+    } catch (err) {
+      if (seq !== state.transferResolveSeq) return;
+      state.transferResolved = null;
+      setTransferIbanFeedback({
+        error: err.message || 'Некорректный адрес получателя',
+        resolved: null,
+        disableSubmit: true,
+      });
+    }
+  }
+
   function handleTransferIbanInput(inputEl) {
+    const rawTrim = String(inputEl.value || '').trim();
+    const qr = window.FamilyBankQR;
+    const prefix = getAddressPrefix();
+
+    if (/^0[xX]/.test(rawTrim)) {
+      if (!qr || !qr.isValidEip55Address(rawTrim)) {
+        state.transferResolveSeq++;
+        state.transferResolved = null;
+        setTransferIbanFeedback({
+          error: 'Некорректный 0x-адрес: требуется строгий EIP-55 (0x + 40 hex-символов с верным регистром)',
+          resolved: null,
+          disableSubmit: true,
+        });
+        return;
+      }
+      resolveTransferAddressAsync(rawTrim);
+      return;
+    }
+
+    if (rawTrim.toLowerCase().startsWith(`${prefix}1`)) {
+      if (!qr || !qr.isValidBech32Address(rawTrim, prefix)) {
+        state.transferResolveSeq++;
+        state.transferResolved = null;
+        setTransferIbanFeedback({
+          error: `Некорректный Bech32-адрес ${prefix}1...`,
+          resolved: null,
+          disableSubmit: true,
+        });
+        return;
+      }
+      resolveTransferAddressAsync(rawTrim);
+      return;
+    }
+
     const formatted = formatIban(inputEl.value);
     if (inputEl.value !== formatted) {
       inputEl.value = formatted;
@@ -4286,7 +4463,7 @@
     state.transferResolveSeq++;
     state.transferResolved = null;
     openModal(`
-      <h3 style="margin-top:0;">Перевод по IBAN или члену семьи</h3>
+      <h3 style="margin-top:0;">Перевод по 0x, IBAN или члену семьи</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
         <button type="button" class="btn btn-sm btn-outline" data-action="open-qr-receive" data-testid="transfer-qr-receive">Получить по QR</button>
         <button type="button" class="btn btn-sm btn-outline" data-action="open-qr-scan" data-testid="transfer-qr-scan">Сканировать QR</button>
@@ -4295,7 +4472,7 @@
         <div class="form-field">
           <label>Получатель из семьи (быстрый выбор)</label>
           <select class="form-input" name="to_user_id" data-testid="transfer-to-select">
-            <option value="">Ввести IBAN вручную…</option>
+            <option value="">Ввести IBAN / 0x / Bech32 вручную…</option>
             ${others.map((m) => `<option value="${esc(m.id)}" ${selectedOther && m.id === selectedOther.id ? 'selected' : ''}>${esc(m.display_name)} (${roleLabel(m.role)})</option>`).join('')}
           </select>
         </div>
@@ -4306,8 +4483,8 @@
           </select>
         </div>
         <div class="form-field">
-          <label>IBAN счёта получателя (ISO 13616 / mod-97)</label>
-          <input class="form-input mono" name="to_iban" value="${esc(initialIban)}" placeholder="FB93 FMBK RUB0 7285 8072 4102" autocomplete="off" spellcheck="false" data-testid="transfer-iban-input" />
+          <label>Реквизит получателя: 0x... (EIP-55), IBAN (FB...) или ${esc(addressPlaceholder())}</label>
+          <input class="form-input mono" name="to_iban" value="${esc(initialIban)}" placeholder="0x5aAeb6... или FB93 FMBK RUB0 ... или ${esc(addressPlaceholder())}" autocomplete="off" spellcheck="false" data-testid="transfer-iban-input" />
           <div class="iban-feedback iban-feedback-ok" data-testid="transfer-iban-resolved" hidden></div>
           <div class="iban-feedback iban-feedback-err" data-testid="transfer-iban-error" hidden></div>
         </div>
@@ -4693,11 +4870,17 @@
     const cur = getCurrencyMeta(state.qrReceive.currency || 'RUB');
     const iban = (active.ibans && (active.ibans[cur.denom] || active.ibans[cur.code])) || (qr ? qr.deriveFamilyIban(active.wallet_addr, cur.code) : '');
     const formattedIban = qr ? qr.formatIbanGroups(iban) : iban;
-    const recipientVal = state.qrReceive.recipientMode === 'address' ? active.wallet_addr : iban;
+    const hexAddr = resolveWalletHex(active.wallet_addr, active.wallet_addr_hex);
+    const recipientVal =
+      state.qrReceive.recipientMode === 'hex'
+        ? hexAddr || active.wallet_addr
+        : state.qrReceive.recipientMode === 'address'
+        ? active.wallet_addr
+        : iban;
     const built = qr
       ? qr.buildPaymentUrls(recipientVal, cur.code, state.qrReceive.amount, state.qrReceive.memo)
       : { ok: false, error: 'Модуль QR-кода не загружен.' };
-    return { active, cur, iban, formattedIban, recipientVal, built };
+    return { active, cur, iban, formattedIban, hexAddr, recipientVal, built };
   }
 
   function renderQrReceiveStageInner(model) {
@@ -4802,15 +4985,18 @@
                 </div>
               </div>
               <div class="segmented" style="padding:2px;">
-                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'iban' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="iban">Семейный IBAN</button>
-                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'address' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="address">${esc(addressPlaceholder())}</button>
+                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'iban' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="iban" data-testid="qr-mode-iban">Семейный IBAN</button>
+                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'hex' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="hex" data-testid="qr-mode-hex">0x (EIP-55)</button>
+                <button type="button" class="seg-btn${state.qrReceive.recipientMode === 'address' ? ' active' : ''}" style="padding:4px 9px;font-size:11.5px;" data-action="qr-set-recipient-mode" data-mode="address" data-testid="qr-mode-address">${esc(addressPlaceholder())}</button>
               </div>
             </div>
             <div class="qr-iban-line mono" id="qr-receive-requisite-line">
               ${
                 state.qrReceive.recipientMode === 'iban'
                   ? `Счёт IBAN (${esc(model.cur.code)}): <strong>${esc(model.formattedIban)}</strong>`
-                  : `Кошелёк FirmaChain: <strong>${esc(model.active.wallet_addr)}</strong>`
+                  : state.qrReceive.recipientMode === 'hex'
+                  ? `Адрес 0x (EIP-55): <strong>${esc(model.hexAddr || model.active.wallet_addr)}</strong><br/><span style="font-size:11px;color:var(--text-muted);">Bech32: ${esc(model.active.wallet_addr)}</span>`
+                  : `Кошелёк Bech32: <strong>${esc(model.active.wallet_addr)}</strong>${model.hexAddr ? `<br/><span style="font-size:11px;color:var(--text-muted);">0x (EIP-55): ${esc(model.hexAddr)}</span>` : ''}`
               }
             </div>
             <div class="form-field">
@@ -4848,7 +5034,9 @@
       reqLine.innerHTML =
         state.qrReceive.recipientMode === 'iban'
           ? `Счёт IBAN (${esc(model.cur.code)}): <strong>${esc(model.formattedIban)}</strong>`
-          : `Кошелёк FirmaChain: <strong>${esc(model.active.wallet_addr)}</strong>`;
+          : state.qrReceive.recipientMode === 'hex'
+          ? `Адрес 0x (EIP-55): <strong>${esc(model.hexAddr || model.active.wallet_addr)}</strong><br/><span style="font-size:11px;color:var(--text-muted);">Bech32: ${esc(model.active.wallet_addr)}</span>`
+          : `Кошелёк Bech32: <strong>${esc(model.active.wallet_addr)}</strong>${model.hexAddr ? `<br/><span style="font-size:11px;color:var(--text-muted);">0x (EIP-55): ${esc(model.hexAddr)}</span>` : ''}`;
     }
     const cnt = document.getElementById('qr-receive-memo-count');
     if (cnt) cnt.textContent = `${String(state.qrReceive.memo || '').length} / 140`;
@@ -5130,6 +5318,7 @@
     const cur = r.currency || getCurrencyMeta('RUB');
     const rec = r.recipient_member;
 
+    const recHex = resolveWalletHex(r.recipient_addr, r.recipient_addr_hex);
     let recipientHtml = '';
     if (rec) {
       recipientHtml = `
@@ -5142,7 +5331,8 @@
               <span style="font-size:11px;color:var(--emerald-700);font-weight:600;">✓ Участник семьи</span>
             </div>
             ${r.recipient_iban_formatted ? `<div class="mono" style="font-size:11.5px;color:var(--text-secondary);margin-top:3px;">IBAN: ${esc(r.recipient_iban_formatted)}</div>` : ''}
-            <div class="mono" style="font-size:11.5px;color:var(--text-muted);word-break:break-all;margin-top:2px;">${esc(r.recipient_addr)}</div>
+            ${recHex ? `<div class="mono" style="font-size:11.5px;color:var(--text-primary);word-break:break-all;margin-top:2px;" data-testid="qr-confirm-hex">${esc(recHex)}</div>` : ''}
+            <div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-top:2px;" data-testid="qr-confirm-bech32">${esc(r.recipient_addr)}</div>
           </div>
         </div>
       `;
@@ -5152,7 +5342,8 @@
           <span class="avatar-lg" style="background:#d97706;">↗</span>
           <div style="min-width:0;flex:1;">
             <div style="font-weight:700;font-size:14px;">Внешний кошелёк FirmaChain</div>
-            <div class="mono" style="font-size:11.5px;color:var(--text-primary);word-break:break-all;margin-top:4px;">${esc(r.recipient_addr)}</div>
+            ${recHex ? `<div class="mono" style="font-size:11.5px;color:var(--text-primary);word-break:break-all;margin-top:4px;" data-testid="qr-confirm-hex">${esc(recHex)}</div>` : ''}
+            <div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-top:2px;" data-testid="qr-confirm-bech32">${esc(r.recipient_addr)}</div>
           </div>
         </div>
       `;

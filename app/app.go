@@ -1268,7 +1268,10 @@ func (app *App) setPostHandler() {
 		panic(err)
 	}
 
-	app.SetPostHandler(postHandler)
+	decorator := NewAddressCorrelationPostDecorator()
+	app.SetPostHandler(func(ctx sdk.Context, tx sdk.Tx, simulate, success bool) (sdk.Context, error) {
+		return decorator.PostHandle(ctx, tx, simulate, success, postHandler)
+	})
 }
 
 func (app *App) ModuleManager() *module.Manager {

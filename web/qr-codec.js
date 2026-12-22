@@ -170,6 +170,169 @@
     return bech32Encode(hrp, digest.slice(0, 20));
   }
 
+  /* ---------- Pure-JS Legacy Keccak-256 & EIP-55 <-> Bech32 (0 external deps) ---------- */
+
+  const KECCAK_RC = [
+    0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
+    0x000000000000808bn, 0x0000000080000001n, 0x8000000080008081n, 0x8000000000008009n,
+    0x000000000000008an, 0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
+    0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
+    0x8000000000008002n, 0x8000000000000080n, 0x000000000000800an, 0x800000008000000an,
+    0x8000000080008081n, 0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n
+  ];
+  const KECCAK_RHO = [
+    1n, 3n, 6n, 10n, 15n, 21n, 28n, 36n, 45n, 55n, 2n, 14n,
+    27n, 41n, 56n, 8n, 25n, 43n, 62n, 18n, 39n, 61n, 20n, 44n
+  ];
+  const KECCAK_PILN = [
+    10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4,
+    15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1
+  ];
+  const U64_MASK = 0xffffffffffffffffn;
+
+  function rotl64(x, n) {
+    return ((x << n) | (x >> (64n - n))) & U64_MASK;
+  }
+
+  function keccakF1600(st) {
+    const bc = new BigUint64Array(5);
+    for (let r = 0; r < 24; r += 1) {
+      for (let i = 0; i < 5; i += 1) {
+        bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+      }
+      for (let i = 0; i < 5; i += 1) {
+        const t = bc[(i + 4) % 5] ^ rotl64(bc[(i + 1) % 5], 1n);
+        for (let j = 0; j < 25; j += 5) st[j + i] ^= t;
+      }
+      let t = st[1];
+      for (let i = 0; i < 24; i += 1) {
+        const j = KECCAK_PILN[i];
+        bc[0] = st[j];
+        st[j] = rotl64(t, KECCAK_RHO[i]);
+        t = bc[0];
+      }
+      for (let j = 0; j < 25; j += 5) {
+        for (let i = 0; i < 5; i += 1) bc[i] = st[j + i];
+        for (let i = 0; i < 5; i += 1) {
+          st[j + i] ^= (~bc[(i + 1) % 5] & U64_MASK) & bc[(i + 2) % 5];
+        }
+      }
+      st[0] ^= KECCAK_RC[r];
+    }
+  }
+
+  function keccak256Bytes(input) {
+    const bytes = typeof input === 'string'
+      ? Array.from(input, (ch) => ch.charCodeAt(0) & 0xff)
+      : input;
+    const rate = 136;
+    const st = new BigUint64Array(25);
+    let offset = 0;
+    while (bytes.length - offset >= rate) {
+      for (let i = 0; i < rate / 8; i += 1) {
+        let lane = 0n;
+        for (let b = 0; b < 8; b += 1) {
+          lane |= BigInt(bytes[offset + i * 8 + b]) << BigInt(8 * b);
+        }
+        st[i] ^= lane;
+      }
+      keccakF1600(st);
+      offset += rate;
+    }
+    const block = new Uint8Array(rate);
+    const rem = bytes.length - offset;
+    for (let i = 0; i < rem; i += 1) block[i] = bytes[offset + i];
+    block[rem] = 0x01;
+    block[rate - 1] |= 0x80;
+    for (let i = 0; i < rate / 8; i += 1) {
+      let lane = 0n;
+      for (let b = 0; b < 8; b += 1) {
+        lane |= BigInt(block[i * 8 + b]) << BigInt(8 * b);
+      }
+      st[i] ^= lane;
+    }
+    keccakF1600(st);
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 4; i += 1) {
+      let lane = st[i];
+      for (let b = 0; b < 8; b += 1) {
+        out[i * 8 + b] = Number((lane >> BigInt(8 * b)) & 0xffn);
+      }
+    }
+    return out;
+  }
+
+  function encodeEip55(bytes20) {
+    if (!bytes20 || bytes20.length !== 20) return '';
+    let lower = '';
+    for (let i = 0; i < 20; i += 1) {
+      lower += (bytes20[i] & 0xff).toString(16).padStart(2, '0');
+    }
+    const digest = keccak256Bytes(lower);
+    let out = '0x';
+    for (let i = 0; i < 40; i += 1) {
+      const ch = lower.charAt(i);
+      if (ch >= 'a' && ch <= 'f') {
+        const nibble = i % 2 === 0 ? (digest[i >> 1] >>> 4) : (digest[i >> 1] & 0x0f);
+        out += nibble >= 8 ? ch.toUpperCase() : ch;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+
+  function decodeEip55(addr) {
+    const s = String(addr || '');
+    if (s.length !== 42 || s.slice(0, 2) !== '0x') return null;
+    const hexPart = s.slice(2);
+    if (!/^[0-9a-fA-F]{40}$/.test(hexPart)) return null;
+    const bytes = new Uint8Array(20);
+    for (let i = 0; i < 20; i += 1) {
+      bytes[i] = parseInt(hexPart.slice(i * 2, i * 2 + 2), 16);
+    }
+    if (encodeEip55(bytes) !== s) return null;
+    return bytes;
+  }
+
+  function isValidEip55Address(addr) {
+    return decodeEip55(addr) !== null;
+  }
+
+  function bech32Decode(str) {
+    const s = String(str || '').trim();
+    if (s.length < 8 || s.length > 90) return null;
+    const lower = s.toLowerCase();
+    const upper = s.toUpperCase();
+    if (s !== lower && s !== upper) return null;
+    const pos = lower.lastIndexOf('1');
+    if (pos < 1 || pos + 7 > lower.length) return null;
+    const hrp = lower.slice(0, pos);
+    const data = [];
+    for (let i = pos + 1; i < lower.length; i += 1) {
+      const idx = BECH32_CHARSET.indexOf(lower.charAt(i));
+      if (idx === -1) return null;
+      data.push(idx);
+    }
+    if (bech32Polymod(bech32HrpExpand(hrp).concat(data)) !== 1) return null;
+    const bytes = convertBits(data.slice(0, -6), 5, 8, false);
+    if (!bytes) return null;
+    return { hrp: hrp, bytes: new Uint8Array(bytes) };
+  }
+
+  function bech32ToEip55(bech32Addr) {
+    const dec = bech32Decode(bech32Addr);
+    if (!dec || dec.bytes.length !== 20) return '';
+    return encodeEip55(dec.bytes);
+  }
+
+  function eip55ToBech32(eip55Addr, prefixOpt) {
+    const hrp = resolvePrefix(prefixOpt);
+    const bytes = decodeEip55(eip55Addr);
+    if (!bytes) return '';
+    return bech32Encode(hrp, Array.from(bytes));
+  }
+
   function normalizeCurrency(raw) {
     const u = String(raw || '').trim().toUpperCase();
     if (!u) return null;
@@ -329,9 +492,18 @@
     if (!amtCheck.ok) return { ok: false, error: amtCheck.error };
     const memoCheck = validateMemoText(memoStr);
     if (!memoCheck.ok) return { ok: false, error: memoCheck.error };
-    const cleanTo = String(recipientVal || '').toLowerCase().indexOf(hrp + '1') === 0
-      ? String(recipientVal || '').trim()
-      : String(recipientVal || '').replace(/[\s-]+/g, '').toUpperCase();
+    const rawRecipient = String(recipientVal || '').trim();
+    let cleanTo;
+    if (rawRecipient.toLowerCase().indexOf(hrp + '1') === 0) {
+      cleanTo = rawRecipient;
+    } else if (/^0[xX]/.test(rawRecipient)) {
+      if (!isValidEip55Address(rawRecipient)) {
+        return { ok: false, error: 'Некорректный 0x-адрес (требуется строгий формат EIP-55).' };
+      }
+      cleanTo = rawRecipient;
+    } else {
+      cleanTo = rawRecipient.replace(/[\s-]+/g, '').toUpperCase();
+    }
     const query = buildPaymentQuery(cleanTo, cur.code, amtCheck.amountStr, memoCheck.memo);
     return {
       ok: true,
@@ -444,13 +616,23 @@
       }
       recipientKind = 'address';
       normalizedTo = rawTo;
+    } else if (/^0[xX]/.test(rawTo)) {
+      if (!isValidEip55Address(rawTo)) {
+        return {
+          ok: false,
+          code: 'invalid_recipient',
+          error: 'Некорректный 0x-адрес получателя (требуется строгий формат EIP-55: 0x + 40 hex-символов с верной контрольной суммой регистра).'
+        };
+      }
+      recipientKind = 'hex';
+      normalizedTo = rawTo;
     } else {
       ibanMeta = validateFamilyIban(rawTo);
       if (!ibanMeta) {
         return {
           ok: false,
           code: 'invalid_recipient',
-          error: 'Некорректный получатель: ожидается Bech32-адрес ' + hrp + '1... или валидный семейный IBAN (FBkk FMBK CCCC ...).'
+          error: 'Некорректный получатель: ожидается 0x-адрес (EIP-55), Bech32-адрес ' + hrp + '1... или валидный семейный IBAN (FBkk FMBK CCCC ...).'
         };
       }
       recipientKind = 'iban';
@@ -1530,6 +1712,14 @@
     getAddressPrefix,
     setAddressPrefix,
     sha256Bytes,
+    keccak256Bytes,
+    encodeEip55,
+    decodeEip55,
+    isValidEip55Address,
+    bech32Decode,
+    bech32Encode,
+    bech32ToEip55,
+    eip55ToBech32,
     isValidBech32Address,
     isValidFirmaBech32,
     makeBech32Address,

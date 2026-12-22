@@ -312,16 +312,20 @@ async function main() {
     const confirmFromDirect = await cdp.evalJS(`(() => ({
       pathname: window.location.pathname,
       recipientText: document.querySelector('[data-testid="qr-confirm-recipient"]')?.textContent || '',
+      hexText: document.querySelector('[data-testid="qr-confirm-hex"]')?.textContent?.trim() || '',
+      bech32Text: document.querySelector('[data-testid="qr-confirm-bech32"]')?.textContent?.trim() || '',
       amountVal: document.querySelector('[data-testid="qr-confirm-amount-input"]')?.value || '',
       memoVal: document.querySelector('[data-testid="qr-confirm-memo-input"]')?.value || '',
       submitDisabled: Boolean(document.querySelector('[data-testid="qr-confirm-submit-btn"]')?.disabled),
     }))()`);
     assert(!confirmFromDirect.pathname.endsWith('/pay'), `Expected address bar cleaned via replaceState, got ${confirmFromDirect.pathname}`);
     assert(confirmFromDirect.recipientText.includes('Мария'), `Expected recipient Мария, got: ${confirmFromDirect.recipientText}`);
+    assert(/^0x[0-9a-fA-F]{40}$/.test(confirmFromDirect.hexText), `Expected 0x EIP-55 in qr-confirm-hex, got: ${confirmFromDirect.hexText}`);
+    assert(confirmFromDirect.bech32Text.includes('1'), `Expected Bech32 in qr-confirm-bech32, got: ${confirmFromDirect.bech32Text}`);
     assert(confirmFromDirect.amountVal === amountStr, `Expected amount ${amountStr}, got ${confirmFromDirect.amountVal}`);
     assert(confirmFromDirect.memoVal === memoStr, `Expected memo ${memoStr}, got ${confirmFromDirect.memoVal}`);
     assert(!confirmFromDirect.submitDisabled, 'Expected qr-confirm-submit-btn enabled for valid recipient');
-    console.log('Direct /pay?... -> login -> auto-open qr-confirm-modal verified.');
+    console.log('Direct /pay?... -> login -> auto-open qr-confirm-modal (with 0x + Bech32) verified.');
 
     // Close modal to also test Session B photo-upload QR fallback without HTTPS/camera!
     await cdp.evalJS(`document.querySelector('[data-action="close-modal"]').click()`);

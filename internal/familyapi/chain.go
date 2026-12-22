@@ -75,6 +75,7 @@ type TokenInfo struct {
 	Mintable    bool   `json:"mintable"`
 	Burnable    bool   `json:"burnable"`
 	Owner       string `json:"owner"`
+	OwnerHex    string `json:"owner_hex,omitempty"`
 	TotalSupply int64  `json:"total_supply"`
 }
 

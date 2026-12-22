@@ -254,17 +254,25 @@ async function main() {
     const familyRowCheck = await cdp.evalJSON(`(() => {
       const ibanEl = document.querySelector('[data-testid="member-iban-${recipient.id}"]');
       const copyIbanBtn = document.querySelector('[data-testid="copy-iban-${recipient.id}"]');
+      const hexEl = document.querySelector('[data-testid="member-address-hex-${recipient.id}"]');
+      const copyHexBtn = document.querySelector('[data-testid="copy-addr-hex-${recipient.id}"]');
       const addrEl = document.querySelector('[data-testid="member-address-${recipient.id}"]');
       const copyAddrBtn = document.querySelector('[data-testid="copy-addr-${recipient.id}"]');
       return {
         iban: ibanEl ? ibanEl.textContent.trim() : '',
         hasCopyIban: Boolean(copyIbanBtn),
+        hex: hexEl ? hexEl.textContent.trim() : '',
+        hasCopyHex: Boolean(copyHexBtn),
         addr: addrEl ? addrEl.textContent.trim() : '',
         hasCopyAddr: Boolean(copyAddrBtn),
       };
     })()`);
     assert(IBAN_GROUPED_RE.test(familyRowCheck.iban), `Family IBAN invalid: "${familyRowCheck.iban}"`);
     assert(familyRowCheck.hasCopyIban, 'Missing copy-iban button on #family');
+    assert(
+      familyRowCheck.hex.startsWith('0x') && familyRowCheck.hasCopyHex,
+      `Missing 0x EIP-55 address/copy on #family (got: "${familyRowCheck.hex}")`
+    );
     const expectedPrefix = process.env.ADDRESS_PREFIX || 'fbank';
     assert(
       familyRowCheck.addr.startsWith(`${expectedPrefix}1`) && familyRowCheck.hasCopyAddr,

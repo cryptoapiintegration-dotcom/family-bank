@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	appparams "github.com/firmachain/firmachain/app/params"
 	_ "modernc.org/sqlite"
 )
 
@@ -36,6 +37,7 @@ type User struct {
 	PinFailedAttempts int    `json:"-"`
 	PinLockedUntilUTC int64  `json:"pin_locked_until_utc,omitempty"`
 	WalletAddr        string `json:"wallet_addr"`
+	WalletAddrHex     string `json:"wallet_addr_hex"`
 	WalletEncKey      []byte `json:"-"`
 	WalletEncNonce    []byte `json:"-"`
 	AvatarKey         string `json:"avatar_key"`
@@ -75,17 +77,20 @@ type TxLedgerEntry struct {
 	BlockHash     string `json:"block_hash"`
 	BlockTimeUTC  int64  `json:"block_time_utc"`
 	OpKind        string `json:"op_kind"`
-	SenderAddr    string `json:"sender_addr"`
-	RecipientAddr string `json:"recipient_addr"`
-	SenderName    string `json:"sender_name,omitempty"`
-	RecipientName string `json:"recipient_name,omitempty"`
-	Denom         string `json:"denom"`
-	AmountRaw     string `json:"amount_raw"`
-	OnchainMemo   string `json:"onchain_memo"`
-	CategoryID    string `json:"category_id"`
-	Comment       string `json:"comment"`
-	TagsJSON      string `json:"tags_json"`
-	UpdatedBy     string `json:"updated_by_addr"`
+	SenderAddr       string `json:"sender_addr"`
+	SenderAddrHex    string `json:"sender_addr_hex"`
+	RecipientAddr    string `json:"recipient_addr"`
+	RecipientAddrHex string `json:"recipient_addr_hex"`
+	SenderName       string `json:"sender_name,omitempty"`
+	RecipientName    string `json:"recipient_name,omitempty"`
+	Denom            string `json:"denom"`
+	AmountRaw        string `json:"amount_raw"`
+	OnchainMemo      string `json:"onchain_memo"`
+	CategoryID       string `json:"category_id"`
+	Comment          string `json:"comment"`
+	TagsJSON         string `json:"tags_json"`
+	UpdatedBy        string `json:"updated_by_addr"`
+	UpdatedByHex     string `json:"updated_by_addr_hex,omitempty"`
 	UpdatedAtUTC  int64  `json:"updated_at_utc"`
 	Version       int64  `json:"version"`
 }
@@ -97,7 +102,8 @@ type TxAnnotation struct {
 	CategoryID    string `json:"category_id"`
 	Comment       string `json:"comment"`
 	TagsJSON      string `json:"tags_json"`
-	UpdatedByAddr string `json:"updated_by_addr"`
+	UpdatedByAddr    string `json:"updated_by_addr"`
+	UpdatedByAddrHex string `json:"updated_by_addr_hex,omitempty"`
 	UpdatedAtUTC  int64  `json:"updated_at_utc"`
 	Version       int64  `json:"version"`
 }
@@ -121,8 +127,9 @@ type ReportMemberRow struct {
 	UserID      string `json:"user_id"`
 	DisplayName string `json:"display_name"`
 	Role        string `json:"role"`
-	WalletAddr  string `json:"wallet_addr"`
-	AccentColor string `json:"accent_color"`
+	WalletAddr    string `json:"wallet_addr"`
+	WalletAddrHex string `json:"wallet_addr_hex"`
+	AccentColor   string `json:"accent_color"`
 	TotalUrub   int64  `json:"total_urub"`
 	TxCount     int    `json:"tx_count"`
 }
@@ -528,6 +535,7 @@ func (s *Store) CreateUser(ctx context.Context, u *User) error {
 	if err != nil {
 		return err
 	}
+	u.WalletAddrHex = appparams.TryBech32ToEIP55(u.WalletAddr)
 	return tx.Commit()
 }
 
@@ -546,6 +554,7 @@ func scanUser(row interface{ Scan(dest ...any) error }) (*User, error) {
 		}
 		return nil, err
 	}
+	u.WalletAddrHex = appparams.TryBech32ToEIP55(u.WalletAddr)
 	u.Login = login.String
 	u.GoogleSub = googleSub.String
 	u.HasPassword = u.PasswordHash != ""
@@ -1023,12 +1032,17 @@ func (s *Store) ListLedgerFiltered(ctx context.Context, f LedgerFilter) ([]TxLed
 		); err != nil {
 			return nil, err
 		}
+		e.SenderAddrHex = appparams.TryBech32ToEIP55(e.SenderAddr)
+		e.RecipientAddrHex = appparams.TryBech32ToEIP55(e.RecipientAddr)
+		e.UpdatedByHex = appparams.TryBech32ToEIP55(e.UpdatedBy)
 		if q != "" {
 			if !strings.Contains(strings.ToLower(e.Comment), q) &&
 				!strings.Contains(strings.ToLower(e.OnchainMemo), q) &&
 				!strings.Contains(strings.ToLower(e.TxHash), q) &&
 				!strings.Contains(strings.ToLower(e.SenderAddr), q) &&
-				!strings.Contains(strings.ToLower(e.RecipientAddr), q) {
+				!strings.Contains(strings.ToLower(e.RecipientAddr), q) &&
+				!strings.Contains(strings.ToLower(e.SenderAddrHex), q) &&
+				!strings.Contains(strings.ToLower(e.RecipientAddrHex), q) {
 				continue
 			}
 		}
@@ -1130,15 +1144,16 @@ func (s *Store) UpsertAnnotationEvent(
 			return nil, err
 		}
 		return &TxAnnotation{
-			TxHash:        txHash,
-			MsgIndex:      msgIndex,
-			EventIndex:    eventIndex,
-			CategoryID:    strings.TrimSpace(categoryID),
-			Comment:       comment,
-			TagsJSON:      tagsJSON,
-			UpdatedByAddr: editorAddr,
-			UpdatedAtUTC:  now,
-			Version:       1,
+			TxHash:           txHash,
+			MsgIndex:         msgIndex,
+			EventIndex:       eventIndex,
+			CategoryID:       strings.TrimSpace(categoryID),
+			Comment:          comment,
+			TagsJSON:         tagsJSON,
+			UpdatedByAddr:    editorAddr,
+			UpdatedByAddrHex: appparams.TryBech32ToEIP55(editorAddr),
+			UpdatedAtUTC:     now,
+			Version:          1,
 		}, nil
 	}
 	if err != nil {
@@ -1146,6 +1161,7 @@ func (s *Store) UpsertAnnotationEvent(
 	}
 
 	cur.CategoryID = curCat.String
+	cur.UpdatedByAddrHex = appparams.TryBech32ToEIP55(cur.UpdatedByAddr)
 	if cur.Version != expectedVersion {
 		return &cur, ErrVersionConflict
 	}
@@ -1177,15 +1193,16 @@ func (s *Store) UpsertAnnotationEvent(
 	}
 
 	return &TxAnnotation{
-		TxHash:        txHash,
-		MsgIndex:      msgIndex,
-		EventIndex:    eventIndex,
-		CategoryID:    strings.TrimSpace(categoryID),
-		Comment:       comment,
-		TagsJSON:      tagsJSON,
-		UpdatedByAddr: editorAddr,
-		UpdatedAtUTC:  now,
-		Version:       expectedVersion + 1,
+		TxHash:           txHash,
+		MsgIndex:         msgIndex,
+		EventIndex:       eventIndex,
+		CategoryID:       strings.TrimSpace(categoryID),
+		Comment:          comment,
+		TagsJSON:         tagsJSON,
+		UpdatedByAddr:    editorAddr,
+		UpdatedByAddrHex: appparams.TryBech32ToEIP55(editorAddr),
+		UpdatedAtUTC:     now,
+		Version:          expectedVersion + 1,
 	}, nil
 }
 
@@ -1293,11 +1310,12 @@ func (s *Store) BuildReportForRole(ctx context.Context, period, slice, targetAdd
 		byMember = make(map[string]*ReportMemberRow)
 		for _, u := range visibleUsers {
 			byMember[u.WalletAddr] = &ReportMemberRow{
-				UserID:      u.ID,
-				DisplayName: u.DisplayName,
-				Role:        u.Role,
-				WalletAddr:  u.WalletAddr,
-				AccentColor: u.AccentColor,
+				UserID:        u.ID,
+				DisplayName:   u.DisplayName,
+				Role:          u.Role,
+				WalletAddr:    u.WalletAddr,
+				WalletAddrHex: appparams.TryBech32ToEIP55(u.WalletAddr),
+				AccentColor:   u.AccentColor,
 			}
 		}
 

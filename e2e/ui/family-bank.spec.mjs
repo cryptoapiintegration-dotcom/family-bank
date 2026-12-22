@@ -55,7 +55,8 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
 
     await page.getByTestId('auth-setup-submit').click();
     await expect(page.getByTestId('session-user-name')).toHaveText('Алексей');
-    await expect(page.getByTestId('session-wallet-addr')).toContainText(`${ADDRESS_PREFIX}1`);
+    await expect(page.getByTestId('session-wallet-addr')).toContainText('0x');
+    await expect(page.getByTestId('session-wallet-bech32')).toContainText(`${ADDRESS_PREFIX}1`);
 
     // Issue invite for a new adult member (Maria)
     await page.getByTestId('nav-family').click();
@@ -94,7 +95,8 @@ test('Family Bank: all 7 core user scenarios end-to-end via Web UI', async ({ br
 
     await mariaPage.getByTestId('auth-invite-submit').click();
     await expect(mariaPage.getByTestId('session-user-name')).toHaveText('Мария');
-    await expect(mariaPage.getByTestId('session-wallet-addr')).toContainText(`${ADDRESS_PREFIX}1`);
+    await expect(mariaPage.getByTestId('session-wallet-addr')).toContainText('0x');
+    await expect(mariaPage.getByTestId('session-wallet-bech32')).toContainText(`${ADDRESS_PREFIX}1`);
     await mariaCtx.close();
 
     // Add child profile (Dima, PIN 2468) from admin UI

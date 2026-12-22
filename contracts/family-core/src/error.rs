@@ -91,4 +91,7 @@ pub enum ContractError {
 
     #[error("Auto-deposit to vault is only supported for {rub_denom}")]
     VaultCurrencyMismatch { rub_denom: String },
+
+    #[error("Invalid address {address}: {reason}")]
+    InvalidAddress { address: String, reason: String },
 }
