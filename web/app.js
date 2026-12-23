@@ -3769,7 +3769,7 @@
           let denom = String(fd.get('denom') || 'urub');
           let amt = 0;
           const qr = window.FamilyBankQR;
-          const prefix = getAddressPrefix();
+          const prefix = activeAddressPrefix();
           const isHexInput = /^0[xX]/.test(rawTarget);
           const isBech32Input = rawTarget.toLowerCase().startsWith(`${prefix}1`);
           if (rawTarget && (isHexInput || isBech32Input)) {
@@ -4257,7 +4257,7 @@
       subBtn.disabled = Boolean(disableSubmit);
     }
     updateTransferAmountCurrency(
-      resolved ? resolved.denom : (document.querySelector('[data-testid="transfer-denom-select"]')?.value || 'urub')
+      (resolved && resolved.denom) || (document.querySelector('[data-testid="transfer-denom-select"]')?.value || 'urub')
     );
   }
 
@@ -4357,7 +4357,7 @@
   function handleTransferIbanInput(inputEl) {
     const rawTrim = String(inputEl.value || '').trim();
     const qr = window.FamilyBankQR;
-    const prefix = getAddressPrefix();
+    const prefix = activeAddressPrefix();
 
     if (/^0[xX]/.test(rawTrim)) {
       if (!qr || !qr.isValidEip55Address(rawTrim)) {
