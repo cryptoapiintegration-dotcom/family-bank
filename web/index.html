@@ -177,16 +177,28 @@
                 <strong id="session-user-name" data-testid="session-user-name">—</strong>
                 <span class="session-role-tag" id="session-user-role" data-testid="session-user-role">—</span>
               </div>
-              <button
-                type="button"
-                class="session-addr-btn mono"
-                id="session-wallet-addr"
-                data-testid="session-wallet-addr"
-                data-action="copy-active-address"
-                title="Скопировать привязанный кошелёк"
-              >
-                fbank1...
-              </button>
+              <div class="session-addr-pair">
+                <button
+                  type="button"
+                  class="session-addr-btn mono"
+                  id="session-wallet-addr"
+                  data-testid="session-wallet-addr"
+                  data-action="copy-active-address"
+                  title="Скопировать 0x-адрес (EIP-55)"
+                >
+                  0x...
+                </button>
+                <button
+                  type="button"
+                  class="session-addr-btn session-addr-alt mono"
+                  id="session-wallet-bech32"
+                  data-testid="session-wallet-bech32"
+                  data-action="copy-active-bech32"
+                  title="Скопировать Bech32-адрес"
+                >
+                  fbank1...
+                </button>
+              </div>
             </div>
             <button
               type="button"

@@ -17,11 +17,13 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 
+	appparams "github.com/firmachain/firmachain/app/params"
 	tokentypes "github.com/firmachain/firmachain/x/token/types"
 )
 
 type ContractConfigView struct {
 	Admin                      string `json:"admin"`
+	AdminHex                   string `json:"admin_hex,omitempty"`
 	RubDenom                   string `json:"rub_denom"`
 	BonusDenom                 string `json:"bonus_denom"`
 	UrubPerBonusNum            uint64 `json:"urub_per_bonus_num"`
@@ -41,9 +43,12 @@ type ContractTask struct {
 	RewardAmount   string  `json:"reward_amount"`
 	RewardUbonus   string  `json:"reward_ubonus"`
 	Recurrence     string  `json:"recurrence"`
-	Creator        string  `json:"creator"`
-	FixedAssignee  *string `json:"fixed_assignee"`
-	Assignee       *string `json:"assignee"`
+	Creator          string  `json:"creator"`
+	CreatorHex       string  `json:"creator_hex,omitempty"`
+	FixedAssignee    *string `json:"fixed_assignee"`
+	FixedAssigneeHex string  `json:"fixed_assignee_hex,omitempty"`
+	Assignee         *string `json:"assignee"`
+	AssigneeHex      string  `json:"assignee_hex,omitempty"`
 	Status         string  `json:"status"`
 	DueTS          *uint64 `json:"due_ts"`
 	SubmissionNote *string `json:"submission_note"`
@@ -58,6 +63,7 @@ type ContractTask struct {
 type ContractVault struct {
 	VaultID              uint64          `json:"vault_id"`
 	Owner                string          `json:"owner"`
+	OwnerHex             string          `json:"owner_hex,omitempty"`
 	Title                string          `json:"title"`
 	GoalAmount           *string         `json:"goal_amount"`
 	WithdrawalPolicy     json.RawMessage `json:"withdrawal_policy"`
@@ -111,6 +117,7 @@ type MemberRecipientView struct {
 	Relation      string            `json:"relation"`
 	Role          string            `json:"role"`
 	WalletAddr    string            `json:"wallet_addr"`
+	WalletAddrHex string            `json:"wallet_addr_hex"`
 	AvatarKey     string            `json:"avatar_key"`
 	AccentColor   string            `json:"accent_color"`
 	IBAN          string            `json:"iban"`
@@ -140,6 +147,7 @@ func (s *Server) queryContractConfig(ctx context.Context) (*ContractConfigView, 
 	if err := s.chain.SmartQuery(ctx, s.boot.ContractAddr, map[string]any{"config": map[string]any{}}, &out); err != nil {
 		return nil, err
 	}
+	out.AdminHex = appparams.TryBech32ToEIP55(out.Admin)
 	return &out, nil
 }
 
@@ -175,6 +183,24 @@ func (s *Server) queryCurrencyConversion(ctx context.Context, cfgView *ContractC
 	return out.Currencies, nil
 }
 
+func enrichTaskHex(t *ContractTask) {
+	if t == nil {
+		return
+	}
+	t.CreatorHex = appparams.TryBech32ToEIP55(t.Creator)
+	if t.FixedAssignee != nil {
+		t.FixedAssigneeHex = appparams.TryBech32ToEIP55(*t.FixedAssignee)
+	}
+	if t.Assignee != nil {
+		t.AssigneeHex = appparams.TryBech32ToEIP55(*t.Assignee)
+	}
+}
+
+func (s *Server) normalizeInputAddr(raw string) (string, error) {
+	b32, _, _, err := appparams.NormalizeAccountAddressForPrefix(raw, s.addressPrefix())
+	return b32, err
+}
+
 func (s *Server) queryTask(ctx context.Context, taskID uint64) (*ContractTask, error) {
 	if s.boot.ContractAddr == "" {
 		return nil, ErrNotFound
@@ -185,6 +211,7 @@ func (s *Server) queryTask(ctx context.Context, taskID uint64) (*ContractTask, e
 	}, &out); err != nil {
 		return nil, err
 	}
+	enrichTaskHex(&out)
 	return &out, nil
 }
 
@@ -200,6 +227,9 @@ func (s *Server) queryTasks(ctx context.Context) ([]ContractTask, error) {
 	}
 	if out.Tasks == nil {
 		return []ContractTask{}, nil
+	}
+	for i := range out.Tasks {
+		enrichTaskHex(&out.Tasks[i])
 	}
 	return out.Tasks, nil
 }
@@ -217,6 +247,7 @@ func (s *Server) queryVaultsWithPreview(ctx context.Context) ([]VaultWithPreview
 	nowUnix := uint64(time.Now().UTC().Unix())
 	res := make([]VaultWithPreview, 0, len(out.Vaults))
 	for _, v := range out.Vaults {
+		v.OwnerHex = appparams.TryBech32ToEIP55(v.Owner)
 		var prev VaultPreview
 		if err := s.chain.SmartQuery(ctx, s.boot.ContractAddr, map[string]any{
 			"preview_vault": map[string]any{
@@ -265,12 +296,12 @@ func splitUserAddrs(users []User) (adminAddrs map[string]bool, nonAdminAddrs []s
 }
 
 func sanitizeCurrenciesForRole(role string, tokens []TokenInfo) []TokenInfo {
-	if role == "admin" {
-		return tokens
-	}
 	out := make([]TokenInfo, len(tokens))
 	for i, tok := range tokens {
-		tok.TotalSupply = 0
+		tok.OwnerHex = appparams.TryBech32ToEIP55(tok.Owner)
+		if role != "admin" {
+			tok.TotalSupply = 0
+		}
 		out[i] = tok
 	}
 	return out
@@ -370,6 +401,7 @@ func (s *Server) listMembersForRole(ctx context.Context, cur *User, showCB bool)
 				Relation:      u.Relation,
 				Role:          u.Role,
 				WalletAddr:    u.WalletAddr,
+				WalletAddrHex: appparams.TryBech32ToEIP55(u.WalletAddr),
 				AvatarKey:     u.AvatarKey,
 				AccentColor:   u.AccentColor,
 				IBAN:          primaryIBAN,
@@ -850,6 +882,14 @@ func (s *Server) handleCreateCurrency(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		toAddr := strings.TrimSpace(req.ToAddr)
+		if toAddr != "" {
+			norm, nErr := s.normalizeInputAddr(toAddr)
+			if nErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес получателя (ожидается 0x... EIP-55 или %s1...): %v", s.addressPrefix(), nErr))
+				return
+			}
+			toAddr = norm
+		}
 		if toAddr == "" && req.ToUserID != "" {
 			u, uErr := s.store.GetUserByID(ctx, req.ToUserID)
 			if uErr != nil {
@@ -943,6 +983,14 @@ func (s *Server) handleTreasuryMint(w http.ResponseWriter, r *http.Request) {
 	}
 
 	toAddr := strings.TrimSpace(req.ToAddr)
+	if toAddr != "" {
+		norm, nErr := s.normalizeInputAddr(toAddr)
+		if nErr != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес получателя (ожидается 0x... EIP-55 или %s1...): %v", s.addressPrefix(), nErr))
+			return
+		}
+		toAddr = norm
+	}
 	if toAddr == "" && req.ToUserID != "" {
 		u, uErr := s.store.GetUserByID(ctx, req.ToUserID)
 		if uErr != nil {
@@ -1095,6 +1143,14 @@ func (s *Server) handleTreasuryDistribute(w http.ResponseWriter, r *http.Request
 			return
 		}
 		dest := strings.TrimSpace(t.ToAddr)
+		if dest != "" {
+			norm, nErr := s.normalizeInputAddr(dest)
+			if nErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес получателя (ожидается 0x... EIP-55 или %s1...): %v", s.addressPrefix(), nErr))
+				return
+			}
+			dest = norm
+		}
 		if dest == "" && t.ToUserID != "" {
 			u, uErr := s.store.GetUserByID(ctx, t.ToUserID)
 			if uErr != nil {
@@ -1211,6 +1267,18 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 	rawIBAN := strings.TrimSpace(qParams.Get("iban"))
 	memberID := strings.TrimSpace(qParams.Get("member_id"))
 	addrParam := strings.TrimSpace(qParams.Get("addr"))
+	if addrParam != "" {
+		if strings.HasPrefix(addrParam, "0x") || strings.HasPrefix(addrParam, "0X") {
+			norm, nErr := s.normalizeInputAddr(addrParam)
+			if nErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный 0x-адрес в параметре addr: %v", nErr))
+				return
+			}
+			addrParam = norm
+		} else if norm, nErr := s.normalizeInputAddr(addrParam); nErr == nil {
+			addrParam = norm
+		}
+	}
 	denomParam := strings.ToLower(strings.TrimSpace(qParams.Get("denom")))
 	if denomParam == "all" {
 		denomParam = ""
@@ -1388,6 +1456,75 @@ func (s *Server) handleResolveIBAN(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resolved)
 }
 
+func (s *Server) handleResolveAddress(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	raw := strings.TrimSpace(r.URL.Query().Get("address"))
+	if raw == "" {
+		writeError(w, http.StatusBadRequest, "параметр address обязателен")
+		return
+	}
+	prefix := s.addressPrefix()
+	walletAddr, walletAddrHex, inputFormat, err := appparams.NormalizeAccountAddressForPrefix(raw, prefix)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес (ожидается строгий 0x... EIP-55 или %s1...): %v", prefix, err))
+		return
+	}
+
+	resp := map[string]any{
+		"wallet_addr":     walletAddr,
+		"wallet_addr_hex": walletAddrHex,
+		"address_prefix":  prefix,
+		"input_format":    inputFormat,
+	}
+
+	cur := s.currentUser(r)
+	if cur == nil {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	showCB := true
+	if cur.Role == "parent" {
+		if v, sErr := s.store.GetShowCBAccountsToParents(ctx); sErr == nil {
+			showCB = v
+		} else {
+			showCB = false
+		}
+	}
+
+	var matched *User
+	if u, uErr := s.store.GetUserByWallet(ctx, walletAddr); uErr == nil && u != nil {
+		if !(cur.Role == "parent" && !showCB && u.Role == "admin") {
+			matched = u
+		}
+	}
+
+	resp["is_family_member"] = matched != nil
+	if matched != nil {
+		denoms := normalizeFamilyDenoms(nil)
+		if s.chain != nil {
+			if active, dErr := s.collectActiveDenoms(ctx, nil); dErr == nil && len(active) > 0 {
+				denoms = active
+			}
+		}
+		ibans := make(map[string]string, len(denoms))
+		for _, denom := range denoms {
+			if derived, dErr := DeriveIBANForPrefix(matched.WalletAddr, denom, prefix); dErr == nil {
+				ibans[denom] = derived
+			}
+		}
+		primaryIBAN := ibans[DefaultRubDenom]
+		resp["user_id"] = matched.ID
+		resp["display_name"] = matched.DisplayName
+		resp["role"] = matched.Role
+		resp["iban"] = primaryIBAN
+		resp["iban_formatted"] = FormatIBAN(primaryIBAN)
+		resp["ibans"] = ibans
+	}
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handlePayResolve(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur := userFromCtx(ctx)
@@ -1409,10 +1546,19 @@ func (s *Server) handlePayResolve(w http.ResponseWriter, r *http.Request) {
 	var recipientAddr string
 	var recipientIBAN string
 
-	if parsed.RecipientType == "bech32" {
-		recipientAddr = parsed.To
+	if parsed.RecipientType == "bech32" || parsed.RecipientType == "hex" {
+		if parsed.RecipientType == "hex" {
+			b32, bErr := appparams.EIP55ToBech32ForPrefix(parsed.To, prefix)
+			if bErr != nil {
+				writeJSON(w, http.StatusBadRequest, newPayErr("invalid_recipient", bErr.Error()))
+				return
+			}
+			recipientAddr = b32
+		} else {
+			recipientAddr = parsed.To
+		}
 		for i := range users {
-			if strings.EqualFold(users[i].WalletAddr, parsed.To) {
+			if strings.EqualFold(users[i].WalletAddr, recipientAddr) {
 				uCopy := users[i]
 				matchedUser = &uCopy
 				break
@@ -1468,6 +1614,7 @@ func (s *Server) handlePayResolve(w http.ResponseWriter, r *http.Request) {
 		"to":                       parsed.To,
 		"recipient_type":           parsed.RecipientType,
 		"recipient_addr":           recipientAddr,
+		"recipient_addr_hex":       appparams.TryBech32ToEIP55(recipientAddr),
 		"recipient_iban":           recipientIBAN,
 		"recipient_iban_formatted": FormatIBANGroups(recipientIBAN),
 		"recipient_member":         matchedUser,
@@ -1534,9 +1681,13 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	denom := reqDenom
 	dest := strings.TrimSpace(req.ToAddr)
 	prefix := s.addressPrefix()
-	if dest != "" && !ValidateBech32AddressForPrefix(dest, prefix) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес получателя %s1...", prefix))
-		return
+	if dest != "" {
+		normDest, nErr := s.normalizeInputAddr(dest)
+		if nErr != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес получателя (ожидается 0x... EIP-55 или %s1...): %v", prefix, nErr))
+			return
+		}
+		dest = normDest
 	}
 	resolvedIBAN := ""
 
@@ -1624,13 +1775,14 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		curCode = meta.Code
 	}
 	resp := map[string]any{
-		"tx_hash":    res.TxHash,
-		"height":     res.Height,
-		"denom":      denom,
-		"currency":   curCode,
-		"amount":     amt,
-		"amount_raw": amt,
-		"to_addr":    dest,
+		"tx_hash":     res.TxHash,
+		"height":      res.Height,
+		"denom":       denom,
+		"currency":    curCode,
+		"amount":      amt,
+		"amount_raw":  amt,
+		"to_addr":     dest,
+		"to_addr_hex": appparams.TryBech32ToEIP55(dest),
 	}
 	if resolvedIBAN != "" {
 		resp["to_iban"] = resolvedIBAN
@@ -1959,7 +2111,11 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 
 	var assignee any
 	if strings.TrimSpace(req.AssigneeAddr) != "" {
-		addr := strings.TrimSpace(req.AssigneeAddr)
+		addr, nErr := s.normalizeInputAddr(req.AssigneeAddr)
+		if nErr != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес исполнителя: %v", nErr))
+			return
+		}
 		u, err := s.store.GetUserByWallet(ctx, addr)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "указанный исполнитель не найден")
@@ -2230,6 +2386,14 @@ func (s *Server) handleAwardBonus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	childAddr := strings.TrimSpace(req.ChildAddr)
+	if childAddr != "" {
+		norm, nErr := s.normalizeInputAddr(childAddr)
+		if nErr != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес ребёнка: %v", nErr))
+			return
+		}
+		childAddr = norm
+	}
 	if childAddr == "" && req.ChildID != "" {
 		u, err := s.store.GetUserByID(ctx, req.ChildID)
 		if err != nil {
@@ -2507,6 +2671,14 @@ func (s *Server) handleCreateVault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownerAddr := strings.TrimSpace(req.OwnerAddr)
+	if ownerAddr != "" {
+		norm, nErr := s.normalizeInputAddr(ownerAddr)
+		if nErr != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("некорректный адрес владельца копилки: %v", nErr))
+			return
+		}
+		ownerAddr = norm
+	}
 	if ownerAddr == "" && req.OwnerID != "" {
 		if u, err := s.store.GetUserByID(ctx, req.OwnerID); err == nil {
 			ownerAddr = u.WalletAddr

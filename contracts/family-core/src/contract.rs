@@ -4,6 +4,7 @@ use cosmwasm_std::{
 };
 
 use crate::accrual::{checkpoint_accrual, compute_accrual};
+use crate::addr_hex::{bech32_hrp, bech32_to_eip55, eip55_to_bech32};
 use crate::error::ContractError;
 use crate::msg::{
     CurrencyConversionEntry, CurrencyConversionResponse, ExecuteMsg, InstantiateMsg, MemberEntry,
@@ -36,6 +37,47 @@ fn recurrence_str(r: TaskRecurrence) -> &'static str {
         TaskRecurrence::Weekly => "weekly",
         TaskRecurrence::Repeatable => "repeatable",
     }
+}
+
+fn resolve_input_addr(deps: Deps, hrp_hint: &str, input: &str) -> Result<Addr, ContractError> {
+    let trimmed = input.trim();
+    if trimmed.starts_with("0x") || trimmed.starts_with("0X") {
+        let hrp = bech32_hrp(hrp_hint).ok_or_else(|| ContractError::InvalidAddress {
+            address: input.to_string(),
+            reason: "cannot determine active Bech32 prefix".to_string(),
+        })?;
+        let b32 = eip55_to_bech32(trimmed, &hrp).map_err(|reason| ContractError::InvalidAddress {
+            address: input.to_string(),
+            reason,
+        })?;
+        return Ok(deps.api.addr_validate(&b32)?);
+    }
+    Ok(deps.api.addr_validate(trimmed)?)
+}
+
+fn resolve_query_addr(deps: Deps, env: &Env, input: &str) -> StdResult<Addr> {
+    let trimmed = input.trim();
+    if trimmed.starts_with("0x") || trimmed.starts_with("0X") {
+        let hrp = CONFIG
+            .may_load(deps.storage)?
+            .and_then(|c| bech32_hrp(c.admin.as_str()))
+            .or_else(|| bech32_hrp(env.contract.address.as_str()))
+            .ok_or_else(|| {
+                cosmwasm_std::StdError::generic_err("cannot determine active Bech32 prefix")
+            })?;
+        let b32 = eip55_to_bech32(trimmed, &hrp)
+            .map_err(cosmwasm_std::StdError::generic_err)?;
+        return deps.api.addr_validate(&b32);
+    }
+    deps.api.addr_validate(trimmed)
+}
+
+fn add_addr_attr(mut ev: Event, key: &str, addr: &Addr) -> Event {
+    ev = ev.add_attribute(key, addr.as_str());
+    if let Some(hex) = bech32_to_eip55(addr.as_str()) {
+        ev = ev.add_attribute(format!("{key}_hex"), hex);
+    }
+    ev
 }
 
 #[entry_point]
@@ -77,17 +119,21 @@ pub fn instantiate(
     ROLES.save(deps.storage, &info.sender, &Role::Parent)?;
 
     for p in msg.initial_parents {
-        let addr = deps.api.addr_validate(&p)?;
+        let addr = resolve_input_addr(deps.as_ref(), info.sender.as_str(), &p)?;
         ROLES.save(deps.storage, &addr, &Role::Parent)?;
     }
     for c in msg.initial_children {
-        let addr = deps.api.addr_validate(&c)?;
+        let addr = resolve_input_addr(deps.as_ref(), info.sender.as_str(), &c)?;
         ROLES.save(deps.storage, &addr, &Role::Child)?;
     }
 
-    Ok(Response::new()
+    let mut resp = Response::new()
         .add_attribute("action", "instantiate")
-        .add_attribute("admin", info.sender))
+        .add_attribute("admin", info.sender.as_str());
+    if let Some(admin_hex) = bech32_to_eip55(info.sender.as_str()) {
+        resp = resp.add_attribute("admin_hex", admin_hex);
+    }
+    Ok(resp)
 }
 
 #[entry_point]
@@ -302,7 +348,7 @@ fn exec_register_member(
     role: Role,
 ) -> Result<Response, ContractError> {
     require_parent(deps.as_ref(), &info.sender)?;
-    let addr = deps.api.addr_validate(&address)?;
+    let addr = resolve_input_addr(deps.as_ref(), info.sender.as_str(), &address)?;
     ROLES.save(deps.storage, &addr, &role)?;
 
     let role_str = match role {
@@ -310,11 +356,9 @@ fn exec_register_member(
         Role::Child => "child",
     };
 
-    Ok(Response::new().add_event(
-        Event::new("member_registered")
-            .add_attribute("address", addr)
-            .add_attribute("role", role_str),
-    ))
+    let ev = add_addr_attr(Event::new("member_registered"), "address", &addr)
+        .add_attribute("role", role_str);
+    Ok(Response::new().add_event(ev))
 }
 
 fn exec_set_child_spend_policy(
@@ -324,7 +368,7 @@ fn exec_set_child_spend_policy(
     daily_limit_urub: Uint128,
 ) -> Result<Response, ContractError> {
     require_parent(deps.as_ref(), &info.sender)?;
-    let child_addr = deps.api.addr_validate(&child)?;
+    let child_addr = resolve_input_addr(deps.as_ref(), info.sender.as_str(), &child)?;
     let mut policy = CHILD_POLICIES
         .may_load(deps.storage, &child_addr)?
         .unwrap_or(ChildSpendPolicy {
@@ -335,11 +379,9 @@ fn exec_set_child_spend_policy(
     policy.daily_limit_urub = daily_limit_urub;
     CHILD_POLICIES.save(deps.storage, &child_addr, &policy)?;
 
-    Ok(Response::new().add_event(
-        Event::new("child_policy_updated")
-            .add_attribute("child", child_addr)
-            .add_attribute("daily_limit_urub", daily_limit_urub),
-    ))
+    let ev = add_addr_attr(Event::new("child_policy_updated"), "child", &child_addr)
+        .add_attribute("daily_limit_urub", daily_limit_urub);
+    Ok(Response::new().add_event(ev))
 }
 
 fn exec_set_conversion_rate(
@@ -419,7 +461,7 @@ fn exec_award_bonus(
     if reason_trimmed.is_empty() {
         return Err(ContractError::EmptyReason {});
     }
-    let child_addr = deps.api.addr_validate(&child)?;
+    let child_addr = resolve_input_addr(deps.as_ref(), info.sender.as_str(), &child)?;
     let _ = require_member(deps.as_ref(), &child_addr)?;
 
     let mut config = CONFIG.load(deps.storage)?;
@@ -440,13 +482,11 @@ fn exec_award_bonus(
         amount: vec![Coin::new(amount_ubonus, config.bonus_denom)],
     };
 
-    Ok(Response::new().add_message(send_msg).add_event(
-        Event::new("bonus_awarded")
-            .add_attribute("child", child_addr)
-            .add_attribute("sender", info.sender)
-            .add_attribute("amount_ubonus", amount_ubonus)
-            .add_attribute("reason", reason_trimmed),
-    ))
+    let ev = add_addr_attr(Event::new("bonus_awarded"), "child", &child_addr);
+    let ev = add_addr_attr(ev, "sender", &info.sender)
+        .add_attribute("amount_ubonus", amount_ubonus)
+        .add_attribute("reason", reason_trimmed);
+    Ok(Response::new().add_message(send_msg).add_event(ev))
 }
 
 fn exec_fund_interest_reserve(deps: DepsMut, info: MessageInfo) -> Result<Response, ContractError> {
@@ -479,10 +519,12 @@ fn exec_fund_interest_reserve(deps: DepsMut, info: MessageInfo) -> Result<Respon
                     amount: vec![Coin::new(pay, config.rub_denom.clone())],
                 });
                 payout_events.push(
-                    Event::new("interest_payout")
-                        .add_attribute("vault_id", vid.to_string())
-                        .add_attribute("owner", vault.owner.clone())
-                        .add_attribute("amount", pay),
+                    add_addr_attr(
+                        Event::new("interest_payout").add_attribute("vault_id", vid.to_string()),
+                        "owner",
+                        &vault.owner,
+                    )
+                    .add_attribute("amount", pay),
                 );
             } else {
                 vault.accrued_unpaid = vault
@@ -615,8 +657,7 @@ fn exec_record_expense(
         amount: vec![coin.clone()],
     };
 
-    let mut ev = Event::new("expense_recorded")
-        .add_attribute("spender", info.sender)
+    let mut ev = add_addr_attr(Event::new("expense_recorded"), "spender", &info.sender)
         .add_attribute("denom", coin.denom)
         .add_attribute("amount", coin.amount);
     if let Some(m) = memo {
@@ -667,7 +708,7 @@ fn exec_create_task(
 
     let assignee_addr = match assignee {
         Some(a) if !a.is_empty() => {
-            let validated = deps.api.addr_validate(&a)?;
+            let validated = resolve_input_addr(deps.as_ref(), info.sender.as_str(), &a)?;
             if ROLES.may_load(deps.storage, &validated)? != Some(Role::Child) {
                 return Err(ContractError::InvalidAssigneeRole {
                     address: validated.to_string(),
@@ -697,7 +738,7 @@ fn exec_create_task(
         reward_amount: amount,
         reward_ubonus: task_reward_ubonus,
         recurrence,
-        creator: info.sender,
+        creator: info.sender.clone(),
         fixed_assignee: assignee_addr.clone(),
         assignee: assignee_addr.clone(),
         status,
@@ -719,8 +760,9 @@ fn exec_create_task(
         .add_attribute("reward_amount", amount)
         .add_attribute("reward_ubonus", task_reward_ubonus)
         .add_attribute("recurrence", recurrence_str(recurrence));
+    ev = add_addr_attr(ev, "creator", &info.sender);
     if let Some(a) = assignee_addr {
-        ev = ev.add_attribute("assignee", a);
+        ev = add_addr_attr(ev, "assignee", &a);
     }
 
     Ok(Response::new().add_event(ev))
@@ -746,11 +788,12 @@ fn exec_claim_task(
     task.updated_ts = env.block.time.seconds();
     TASKS.save(deps.storage, task_id, &task)?;
 
-    Ok(Response::new().add_event(
-        Event::new("task_claimed")
-            .add_attribute("task_id", task_id.to_string())
-            .add_attribute("assignee", info.sender),
-    ))
+    let ev = add_addr_attr(
+        Event::new("task_claimed").add_attribute("task_id", task_id.to_string()),
+        "assignee",
+        &info.sender,
+    );
+    Ok(Response::new().add_event(ev))
 }
 
 fn exec_submit_task(
@@ -785,11 +828,12 @@ fn exec_submit_task(
     task.updated_ts = env.block.time.seconds();
     TASKS.save(deps.storage, task_id, &task)?;
 
-    Ok(Response::new().add_event(
-        Event::new("task_submitted")
-            .add_attribute("task_id", task_id.to_string())
-            .add_attribute("assignee", info.sender),
-    ))
+    let ev = add_addr_attr(
+        Event::new("task_submitted").add_attribute("task_id", task_id.to_string()),
+        "assignee",
+        &info.sender,
+    );
+    Ok(Response::new().add_event(ev))
 }
 
 fn exec_approve_task(
@@ -896,9 +940,9 @@ fn exec_approve_task(
 
     let mut ev = Event::new("task_approved")
         .add_attribute("task_id", task_id.to_string())
-        .add_attribute("title", task.title.clone())
-        .add_attribute("assignee", assignee)
-        .add_attribute("approver", info.sender)
+        .add_attribute("title", task.title.clone());
+    ev = add_addr_attr(ev, "assignee", &assignee);
+    ev = add_addr_attr(ev, "approver", &info.sender)
         .add_attribute("reward_denom", task.reward_denom.clone())
         .add_attribute("reward_amount", task.reward_amount)
         .add_attribute("round", approved_round.to_string());
@@ -1064,8 +1108,7 @@ fn exec_convert_bonus(
     } else {
         Uint128::zero()
     };
-    let mut ev = Event::new("bonus_converted")
-        .add_attribute("sender", info.sender.clone())
+    let mut ev = add_addr_attr(Event::new("bonus_converted"), "sender", &info.sender)
         .add_attribute("bonus_burned", Uint128::from(b_used))
         .add_attribute("bonus_change", Uint128::from(change))
         .add_attribute("target_denom", target.clone())
@@ -1091,10 +1134,13 @@ fn exec_convert_bonus(
         VAULTS.save(deps.storage, vault_id, &vault)?;
         ev = ev.add_attribute("auto_deposit_vault_id", vault_id.to_string());
         resp = resp.add_event(
-            Event::new("vault_deposited")
-                .add_attribute("vault_id", vault_id.to_string())
-                .add_attribute("amount", amount_out)
-                .add_attribute("principal", vault.principal),
+            add_addr_attr(
+                Event::new("vault_deposited").add_attribute("vault_id", vault_id.to_string()),
+                "sender",
+                &info.sender,
+            )
+            .add_attribute("amount", amount_out)
+            .add_attribute("principal", vault.principal),
         );
         if outcome.reserve_depleted {
             resp = resp.add_event(
@@ -1135,7 +1181,7 @@ fn exec_create_vault(
 
     let owner_addr = match owner {
         Some(o) if !o.is_empty() => {
-            let validated = deps.api.addr_validate(&o)?;
+            let validated = resolve_input_addr(deps.as_ref(), info.sender.as_str(), &o)?;
             if validated != info.sender && role != Role::Parent {
                 return Err(ContractError::Unauthorized {});
             }
@@ -1183,13 +1229,14 @@ fn exec_create_vault(
     };
     VAULTS.save(deps.storage, vault_id, &vault)?;
 
-    Ok(Response::new().add_event(
-        Event::new("vault_created")
-            .add_attribute("vault_id", vault_id.to_string())
-            .add_attribute("owner", owner_addr)
-            .add_attribute("title", title)
-            .add_attribute("rate_bps", rate_bps.to_string()),
-    ))
+    let ev = add_addr_attr(
+        Event::new("vault_created").add_attribute("vault_id", vault_id.to_string()),
+        "owner",
+        &owner_addr,
+    )
+    .add_attribute("title", title)
+    .add_attribute("rate_bps", rate_bps.to_string());
+    Ok(Response::new().add_event(ev))
 }
 
 fn exec_update_vault_rate(
@@ -1295,11 +1342,13 @@ fn exec_deposit_to_vault(
     CONFIG.save(deps.storage, &config)?;
 
     let mut resp = Response::new().add_event(
-        Event::new("vault_deposited")
-            .add_attribute("vault_id", vault_id.to_string())
-            .add_attribute("sender", info.sender)
-            .add_attribute("amount", amount)
-            .add_attribute("principal", vault.principal),
+        add_addr_attr(
+            Event::new("vault_deposited").add_attribute("vault_id", vault_id.to_string()),
+            "sender",
+            &info.sender,
+        )
+        .add_attribute("amount", amount)
+        .add_attribute("principal", vault.principal),
     );
     if outcome.reserve_depleted {
         resp = resp.add_event(
@@ -1376,10 +1425,12 @@ fn exec_claim_interest(
     CONFIG.save(deps.storage, &config)?;
 
     let mut resp = Response::new().add_event(
-        Event::new("interest_payout")
-            .add_attribute("vault_id", vault_id.to_string())
-            .add_attribute("owner", vault.owner.clone())
-            .add_attribute("amount", payout),
+        add_addr_attr(
+            Event::new("interest_payout").add_attribute("vault_id", vault_id.to_string()),
+            "owner",
+            &vault.owner,
+        )
+        .add_attribute("amount", payout),
     );
     if !payout.is_zero() {
         resp = resp.add_message(BankMsg::Send {
@@ -1534,11 +1585,13 @@ fn exec_withdraw_from_vault(
             amount: vec![Coin::new(amount, config.rub_denom)],
         })
         .add_event(
-            Event::new("vault_withdrawn")
-                .add_attribute("vault_id", vault_id.to_string())
-                .add_attribute("owner", vault.owner)
-                .add_attribute("amount", amount)
-                .add_attribute("principal", vault.principal),
+            add_addr_attr(
+                Event::new("vault_withdrawn").add_attribute("vault_id", vault_id.to_string()),
+                "owner",
+                &vault.owner,
+            )
+            .add_attribute("amount", amount)
+            .add_attribute("principal", vault.principal),
         );
     if outcome.reserve_depleted {
         resp = resp.add_event(
@@ -1585,10 +1638,12 @@ fn exec_close_vault(
     CONFIG.save(deps.storage, &config)?;
 
     let mut resp = Response::new().add_event(
-        Event::new("vault_closed")
-            .add_attribute("vault_id", vault_id.to_string())
-            .add_attribute("owner", vault.owner.clone())
-            .add_attribute("payout", payout),
+        add_addr_attr(
+            Event::new("vault_closed").add_attribute("vault_id", vault_id.to_string()),
+            "owner",
+            &vault.owner,
+        )
+        .add_attribute("payout", payout),
     );
     if !payout.is_zero() {
         resp = resp.add_message(BankMsg::Send {
@@ -1612,19 +1667,18 @@ fn exec_touch_clock(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Respon
     CONFIG.save(deps.storage, &config)?;
 
     Ok(Response::new().add_event(
-        Event::new("clock_touched")
-            .add_attribute("sender", info.sender)
+        add_addr_attr(Event::new("clock_touched"), "sender", &info.sender)
             .add_attribute("clock_pulse_seq", config.clock_pulse_seq.to_string())
             .add_attribute("block_time", env.block.time.seconds().to_string()),
     ))
 }
 
 #[entry_point]
-pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
+pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::Config {} => to_json_binary(&CONFIG.load(deps.storage)?),
         QueryMsg::MemberRole { address } => {
-            let addr = deps.api.addr_validate(&address)?;
+            let addr = resolve_query_addr(deps, &env, &address)?;
             let role = ROLES.may_load(deps.storage, &addr)?;
             to_json_binary(&MemberRoleResponse {
                 address: addr,
@@ -1642,7 +1696,7 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
             to_json_binary(&MembersResponse { members })
         }
         QueryMsg::ChildPolicy { child } => {
-            let addr = deps.api.addr_validate(&child)?;
+            let addr = resolve_query_addr(deps, &env, &child)?;
             let policy = CHILD_POLICIES
                 .may_load(deps.storage, &addr)?
                 .unwrap_or(ChildSpendPolicy {
@@ -1655,7 +1709,7 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
         QueryMsg::Task { task_id } => to_json_binary(&TASKS.load(deps.storage, task_id)?),
         QueryMsg::Tasks { status, assignee } => {
             let filter_assignee = match assignee {
-                Some(a) if !a.is_empty() => Some(deps.api.addr_validate(&a)?),
+                Some(a) if !a.is_empty() => Some(resolve_query_addr(deps, &env, &a)?),
                 _ => None,
             };
             let tasks: Vec<Task> = TASKS
@@ -1682,7 +1736,7 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
         QueryMsg::Vault { vault_id } => to_json_binary(&VAULTS.load(deps.storage, vault_id)?),
         QueryMsg::Vaults { owner } => {
             let filter_owner = match owner {
-                Some(o) if !o.is_empty() => Some(deps.api.addr_validate(&o)?),
+                Some(o) if !o.is_empty() => Some(resolve_query_addr(deps, &env, &o)?),
                 _ => None,
             };
             let vaults: Vec<SavingsVault> = VAULTS
@@ -2853,5 +2907,184 @@ mod tests {
                 expected_round: None
             }
         );
+    }
+
+    #[test]
+    fn eip55_address_inputs_and_hex_event_attributes() {
+        use crate::addr_hex::eip55_to_bech32;
+        use cosmwasm_std::testing::MockApi;
+
+        let mut deps = mock_dependencies();
+        deps.api = MockApi::default().with_prefix("fbank");
+
+        let parent_hex = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+        let child_hex = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359";
+        let parent_b32 = eip55_to_bech32(parent_hex, "fbank").unwrap();
+        let child_b32 = eip55_to_bech32(child_hex, "fbank").unwrap();
+        let parent = Addr::unchecked(parent_b32.clone());
+        let child = Addr::unchecked(child_b32.clone());
+
+        let mut env = mock_env();
+        env.block.time = Timestamp::from_seconds(1_700_000_000);
+
+        // Instantiate accepting 0x... (EIP-55) in initial_children and emitting admin_hex
+        let init_resp = instantiate(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            InstantiateMsg {
+                rub_denom: "urub".to_string(),
+                bonus_denom: "ubonus".to_string(),
+                urub_per_bonus_num: 1_000,
+                bonus_den: 1,
+                min_convert_ubonus: Uint128::new(1),
+                initial_parents: vec![parent_hex.to_string()],
+                initial_children: vec![child_hex.to_string()],
+            },
+        )
+        .unwrap();
+        assert!(init_resp
+            .attributes
+            .iter()
+            .any(|a| a.key == "admin_hex" && a.value == parent_hex));
+
+        // Reject invalid EIP-55 checksum and uppercase 0X
+        let bad_checksum = "0x5aaeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::RegisterMember {
+                address: bad_checksum.to_string(),
+                role: Role::Child,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, ContractError::InvalidAddress { .. }));
+
+        // RegisterMember with valid 0x... emits address + address_hex
+        let reg_resp = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::RegisterMember {
+                address: child_hex.to_string(),
+                role: Role::Child,
+            },
+        )
+        .unwrap();
+        let reg_ev = &reg_resp.events[0];
+        assert_eq!(reg_ev.ty, "member_registered");
+        assert!(reg_ev
+            .attributes
+            .iter()
+            .any(|a| a.key == "address" && a.value == child_b32));
+        assert!(reg_ev
+            .attributes
+            .iter()
+            .any(|a| a.key == "address_hex" && a.value == child_hex));
+
+        // SetChildSpendPolicy with 0x... emits child_hex
+        let pol_resp = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::SetChildSpendPolicy {
+                child: child_hex.to_string(),
+                daily_limit_urub: Uint128::new(50_000),
+            },
+        )
+        .unwrap();
+        assert!(pol_resp.events[0]
+            .attributes
+            .iter()
+            .any(|a| a.key == "child_hex" && a.value == child_hex));
+
+        // CreateTask with 0x... assignee emits creator_hex and assignee_hex
+        let task_resp = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateTask {
+                title: "Убрать комнату".to_string(),
+                description: "Тест 0x".to_string(),
+                reward_denom: Some("ubonus".to_string()),
+                reward_amount: Some(Uint128::new(10)),
+                reward_ubonus: None,
+                assignee: Some(child_hex.to_string()),
+                due_ts: None,
+                recurrence: TaskRecurrence::OneTime,
+            },
+        )
+        .unwrap();
+        assert!(task_resp.events[0]
+            .attributes
+            .iter()
+            .any(|a| a.key == "creator_hex" && a.value == parent_hex));
+        assert!(task_resp.events[0]
+            .attributes
+            .iter()
+            .any(|a| a.key == "assignee_hex" && a.value == child_hex));
+
+        // CreateVault with 0x... owner emits owner_hex
+        let vault_resp = execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&parent, &[]),
+            ExecuteMsg::CreateVault {
+                owner: Some(child_hex.to_string()),
+                title: "Велосипед".to_string(),
+                goal_amount: Some(Uint128::new(100_000)),
+                rate_bps: 500,
+                withdrawal_policy: WithdrawalPolicyInput::Flexible {},
+            },
+        )
+        .unwrap();
+        assert!(vault_resp.events[0]
+            .attributes
+            .iter()
+            .any(|a| a.key == "owner_hex" && a.value == child_hex));
+
+        // QueryMsg endpoints accept 0x...
+        let role_res: MemberRoleResponse = from_json(
+            query(
+                deps.as_ref(),
+                env.clone(),
+                QueryMsg::MemberRole {
+                    address: child_hex.to_string(),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(role_res.address, child);
+        assert_eq!(role_res.role, Some(Role::Child));
+
+        let tasks_res: TasksResponse = from_json(
+            query(
+                deps.as_ref(),
+                env.clone(),
+                QueryMsg::Tasks {
+                    status: None,
+                    assignee: Some(child_hex.to_string()),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tasks_res.tasks.len(), 1);
+
+        let vaults_res: VaultsResponse = from_json(
+            query(
+                deps.as_ref(),
+                env,
+                QueryMsg::Vaults {
+                    owner: Some(child_hex.to_string()),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(vaults_res.vaults.len(), 1);
     }
 }

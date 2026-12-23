@@ -110,8 +110,32 @@ mismatch_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${API_URL}/api/
 
 api_call POST /api/v1/txs/transfer "$admin_tok" "{\"to_iban\":\"${parent_iban_fmt}\",\"amount_raw\":25000,\"comment\":\"Перевод по IBAN E2E\"}" >/dev/null
 
+# Verify 0x (EIP-55) <-> Bech32 correlation, /api/v1/address/resolve, 0x transfer, search, and on-chain address_correlation event
+parent_hex="$(jq -er --arg pid "$parent_id" '.members[] | select(.id == $pid) | .wallet_addr_hex' <<<"$members_json")"
+[[ "$parent_hex" =~ ^0x[0-9a-fA-F]{40}$ ]] || { echo "Invalid parent_hex: $parent_hex" >&2; exit 1; }
+res_unauth="$(curl -sf "${API_URL}/api/v1/address/resolve?address=${parent_hex}")"
+jq -e --arg b32 "$parent_addr" --arg hx "$parent_hex" '.wallet_addr == $b32 and .wallet_addr_hex == $hx and .input_format == "hex" and (has("display_name") | not)' <<<"$res_unauth" >/dev/null
+res_auth="$(api_call GET "/api/v1/address/resolve?address=${parent_hex}" "$admin_tok")"
+jq -e --arg b32 "$parent_addr" --arg hx "$parent_hex" '.is_family_member == true and .wallet_addr == $b32 and .wallet_addr_hex == $hx' <<<"$res_auth" >/dev/null
+tx0x_json="$(api_call POST /api/v1/txs/transfer "$admin_tok" "{\"to_addr\":\"${parent_hex}\",\"amount_raw\":1000,\"comment\":\"Перевод по 0x EIP-55\"}")"
+tx0x_hash="$(jq -er '.tx_hash' <<<"$tx0x_json")"
+jq -e --arg b32 "$parent_addr" --arg hx "$parent_hex" '.to_addr == $b32 and .to_addr_hex == $hx' <<<"$tx0x_json" >/dev/null
+tx0x_chain="$(curl -sf "${REST_URL}/cosmos/tx/v1beta1/txs/${tx0x_hash}")"
+jq -e --arg hx "$parent_hex" 'any(.tx_response.events[]; .type == "address_correlation" and any(.attributes[]; .key == "recipient_hex" and .value == $hx))' <<<"$tx0x_chain" >/dev/null || {
+  echo "Expected address_correlation event with recipient_hex=${parent_hex} in tx ${tx0x_hash}" >&2
+  exit 1
+}
+hex_sub="${parent_hex:2:10}"
+search_0x="$(api_call GET "/api/v1/txs?q=${hex_sub}" "$admin_tok")"
+jq -e --arg h "$tx0x_hash" --arg hx "$parent_hex" 'any(.transactions[]; .tx_hash == $h and .recipient_addr_hex == $hx)' <<<"$search_0x" >/dev/null
+
 exp_json="$(api_call POST /api/v1/txs/expense "$admin_tok" '{"title":"Продукты","category_id":"food","amount_urub":45000,"comment":"Супермаркет"}')"
 exp_hash="$(jq -er '.tx_hash' <<<"$exp_json")"
+exp_chain="$(curl -sf "${REST_URL}/cosmos/tx/v1beta1/txs/${exp_hash}")"
+jq -e 'any(.tx_response.events[]; .type == "wasm-expense_recorded" and any(.attributes[]; .key == "spender_hex" and (.value | startswith("0x"))))' <<<"$exp_chain" >/dev/null || {
+  echo "Expected wasm-expense_recorded event with spender_hex in tx ${exp_hash}" >&2
+  exit 1
+}
 
 echo "[4/9] Editing annotation and verifying optimistic locking (409 Conflict)..."
 ann1="$(api_call PUT "/api/v1/txs/${exp_hash}/0/annotation" "$admin_tok" '{"category_id":"food","comment":"Продукты и овощи","expected_version":1}')"

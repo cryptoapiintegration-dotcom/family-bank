@@ -90,6 +90,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/treasury/fund-reserve", s.requireAdmin(s.handleTreasuryFundReserve))
 
 	s.mux.HandleFunc("GET /api/v1/iban/resolve", s.requireAuth(s.handleResolveIBAN))
+	s.mux.HandleFunc("GET /api/v1/address/resolve", s.handleResolveAddress)
 
 	s.mux.HandleFunc("GET /api/v1/txs", s.requireAuth(s.handleListTxs))
 	s.mux.HandleFunc("POST /api/v1/txs/transfer", s.requireAuth(s.handleTransfer))

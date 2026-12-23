@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	appparams "github.com/firmachain/firmachain/app/params"
 )
 
 const (
@@ -35,6 +37,7 @@ type ResolvedIBAN struct {
 	DisplayName   string `json:"display_name"`
 	Role          string `json:"role"`
 	WalletAddr    string `json:"wallet_addr"`
+	WalletAddrHex string `json:"wallet_addr_hex"`
 	Denom         string `json:"denom"`
 	CurrencyTag   string `json:"currency_tag"`
 }
@@ -201,6 +204,7 @@ func ResolveIBAN(rawIBAN string, users []User, denoms []string) (*ResolvedIBAN, 
 					DisplayName:   u.DisplayName,
 					Role:          u.Role,
 					WalletAddr:    u.WalletAddr,
+					WalletAddrHex: appparams.TryBech32ToEIP55(u.WalletAddr),
 					Denom:         denom,
 					CurrencyTag:   CurrencyTagFromDenom(denom),
 				}, nil

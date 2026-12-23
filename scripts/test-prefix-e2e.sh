@@ -96,12 +96,20 @@ api_call POST /api/v1/txs/transfer "$admin_tok" "{\"to_addr\":\"${parent_addr}\"
 
 members_json="$(api_call GET /api/v1/family/members "$admin_tok")"
 parent_iban="$(jq -er --arg pid "$parent_id" '.members[] | select(.id == $pid) | .iban' <<<"$members_json")"
+parent_hex="$(jq -er --arg pid "$parent_id" '.members[] | select(.id == $pid) | .wallet_addr_hex' <<<"$members_json")"
+[[ "$parent_hex" =~ ^0x[0-9a-fA-F]{40}$ ]] || { echo "Invalid parent_hex for prefix ${ADDRESS_PREFIX}: $parent_hex" >&2; exit 1; }
 [[ "$parent_iban" =~ ^FB[0-9]{2}FMBKRUB0[0-9]{12}$ ]] || { echo "Invalid IBAN: $parent_iban" >&2; exit 1; }
 api_call POST /api/v1/txs/transfer "$admin_tok" "{\"to_iban\":\"${parent_iban}\",\"amount_raw\":5000,\"comment\":\"Перевод по IBAN\"}" >/dev/null
+api_call POST /api/v1/txs/transfer "$admin_tok" "{\"to_addr\":\"${parent_hex}\",\"amount_raw\":2500,\"comment\":\"Перевод по 0x EIP-55 (${ADDRESS_PREFIX})\"}" >/dev/null
 
-echo "[5/7] Verifying /api/v1/pay/resolve with ${ADDRESS_PREFIX}1... and rejecting firma1.../fbank1..."
+res_prefix="$(curl -sf "${API_URL}/api/v1/address/resolve?address=${parent_hex}")"
+jq -e --arg p "$ADDRESS_PREFIX" --arg addr "$parent_addr" --arg hx "$parent_hex" '.address_prefix == $p and .wallet_addr == $addr and .wallet_addr_hex == $hx' <<<"$res_prefix" >/dev/null
+
+echo "[5/7] Verifying /api/v1/pay/resolve with ${ADDRESS_PREFIX}1... and 0x... and rejecting firma1.../fbank1..."
 pay_ok="$(api_call GET "/api/v1/pay/resolve?url=$(jq -rn --arg u "http://127.0.0.1:${API_PORT}/pay?v=1&to=${parent_addr}&currency=RUB&amount=100.50&memo=Home" '$u|@uri')" "$admin_tok")"
-jq -e --arg addr "$parent_addr" '.recipient_type == "bech32" and .recipient_addr == $addr and .amount_raw == 10050' <<<"$pay_ok" >/dev/null
+jq -e --arg addr "$parent_addr" --arg hx "$parent_hex" '.recipient_type == "bech32" and .recipient_addr == $addr and .recipient_addr_hex == $hx and .amount_raw == 10050' <<<"$pay_ok" >/dev/null
+pay_hex="$(api_call GET "/api/v1/pay/resolve?url=$(jq -rn --arg u "familybank://pay?v=1&to=${parent_hex}&currency=RUB&amount=50&memo=HomeHex" '$u|@uri')" "$admin_tok")"
+jq -e --arg addr "$parent_addr" --arg hx "$parent_hex" '.recipient_type == "hex" and .recipient_addr == $addr and .recipient_addr_hex == $hx and .amount_raw == 5000' <<<"$pay_hex" >/dev/null
 
 # Reject firma1... and fbank1... addresses when active prefix is home
 for wrong_addr in "firma152qm9mnstkj06e9uztd2lkk6pm4uwuhrc9a3qt" "fbank152qm9mnstkj06e9uztd2lkk6pm4uwuh4q8f5d"; do
